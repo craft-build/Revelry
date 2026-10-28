@@ -1,34 +1,24 @@
 use crate::domain::lorebook::LorebookActivationDetail;
-use crate::domain::provider::{ProviderConfig, ProviderType};
+use crate::domain::provider::ProviderConfig;
 use crate::domain::regex_script::RegexScript;
-
-use futures::StreamExt;
-use rig::agent::{Agent, MultiTurnStreamItem};
-use rig::completion::Message;
-use rig::streaming::{Item, StreamEvent};
 use tauri::ipc::Channel;
 use tokio_util::sync::CancellationToken;
 
-use super::providers::{build_agent, with_native_client};
+use super::providers::{response_text, stream_completion};
 use super::util::classify_error;
-use super::AiService;
-use super::{BudgetInfo, GenerationParams, MessagePersistence, StreamChunk};
+use super::{
+    AiService, BudgetInfo, GenerationParams, MessagePersistence, PromptMessage, StreamChunk,
+};
 
-/// Callback invoked once after a chat stream finishes (success, error, or
-/// cancellation). Used by the command layer for post-stream maintenance
-/// (message embedding, summary regeneration) without touching stream internals.
+/// Post-stream maintenance runs once on success, failure, or cancellation.
 pub type PostStreamHook = Box<dyn FnOnce() + Send + Sync>;
 
 impl AiService {
-    /// Stream an AI chat response via a Tauri Channel.
-    /// Spawns a tokio task that processes the stream and sends StreamChunk events.
-    /// The CancellationToken allows the caller to stop the stream mid-generation.
-    /// `on_complete` (optional) runs after the stream task finishes.
     #[allow(clippy::too_many_arguments)]
     pub fn stream_chat(
         provider: &ProviderConfig,
         system_prompt: &str,
-        chat_history: Vec<Message>,
+        chat_history: Vec<PromptMessage>,
         api_key: &str,
         params: GenerationParams,
         message_id: String,
@@ -40,134 +30,36 @@ impl AiService {
         persistence: Option<MessagePersistence>,
         on_complete: Option<PostStreamHook>,
     ) {
-        let provider_type = provider.provider_type.clone();
-        let base_url = provider.base_url.clone();
-        let model_name = provider.model_name.clone();
+        let provider = provider.clone();
         let system = system_prompt.to_string();
         let key = api_key.to_string();
-
-        // Last message is the active prompt, rest is chat history
-        let (prompt, history) = Self::split_last_prompt(chat_history);
-
         tokio::spawn(async move {
-            let result = Self::run_stream(
-                &provider_type,
-                base_url.as_deref(),
-                &model_name,
-                &system,
-                prompt,
-                history,
-                &key,
-                &params,
-                &channel,
-                &message_id,
-                &cancel,
-                budget,
-                regex_scripts,
-                lorebook_details,
-                persistence,
-            )
-            .await;
+            let mut accumulated = String::new();
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                response = stream_completion(
+                    &provider.provider_type, provider.base_url.as_deref(),
+                    &provider.model_name, &system, chat_history, &key, &params,
+                    |text| {
+                        accumulated.push_str(&text);
+                        // Persist each delta so closing the app retains partial output.
+                        if let Some(p) = &persistence { p.flush(&accumulated); }
+                        channel.send(StreamChunk::Token { content: text }).map_err(|e| e.to_string())
+                    },
+                ) => Some(response),
+            };
 
-            if let Err(e) = result {
-                let _ = channel.send(StreamChunk::Error {
-                    error: e.clone(),
-                    error_type: classify_error(&e),
-                });
+            // Preserve partial text on cancellation and errors as well as success.
+            if let Some(p) = &persistence {
+                p.flush(&accumulated);
             }
-
-            // Post-stream maintenance (embedding, summary) — never fatal.
-            if let Some(hook) = on_complete {
-                hook();
-            }
-        });
-    }
-
-    /// Splits the last message off as the prompt, returns the remainder as history.
-    fn split_last_prompt(messages: Vec<Message>) -> (Message, Vec<Message>) {
-        let mut messages = messages;
-        if messages.is_empty() {
-            return (Message::user(""), Vec::new());
-        }
-        let prompt = messages.pop().unwrap_or_else(|| Message::user(""));
-        (prompt, messages)
-    }
-
-    /// Dispatches to the correct rig provider client and runs the stream.
-    #[allow(clippy::too_many_arguments)]
-    async fn run_stream(
-        provider_type: &ProviderType,
-        base_url: Option<&str>,
-        model_name: &str,
-        system_prompt: &str,
-        prompt: Message,
-        history: Vec<Message>,
-        api_key: &str,
-        params: &GenerationParams,
-        channel: &Channel<StreamChunk>,
-        message_id: &str,
-        cancel: &CancellationToken,
-        budget: BudgetInfo,
-        regex_scripts: Vec<RegexScript>,
-        lorebook_details: Vec<LorebookActivationDetail>,
-        persistence: Option<MessagePersistence>,
-    ) -> Result<(), String> {
-        let additional = Self::build_additional_params(provider_type, params);
-
-        with_native_client!(provider_type, base_url, api_key, model_name, model, {
-            let agent = build_agent(model, system_prompt, params, &additional);
-            Self::stream_with_agent(
-                &agent,
-                prompt,
-                history,
-                channel,
-                message_id,
-                cancel,
-                budget,
-                regex_scripts,
-                lorebook_details,
-                persistence,
-            )
-            .await;
-        });
-
-        Ok(())
-    }
-
-    /// Generic streaming helper for any rig completion model. Streams
-    /// StreamAssistantItem(Text) tokens and a FinalResponse; cancels via
-    /// CancellationToken with tokio::select!.
-    #[allow(clippy::too_many_arguments)]
-    async fn stream_with_agent(
-        agent: &Agent,
-        prompt: Message,
-        history: Vec<Message>,
-        channel: &Channel<StreamChunk>,
-        message_id: &str,
-        cancel: &CancellationToken,
-        budget: BudgetInfo,
-        regex_scripts: Vec<RegexScript>,
-        lorebook_details: Vec<LorebookActivationDetail>,
-        persistence: Option<MessagePersistence>,
-    ) {
-        let mut stream = agent.prompt(prompt).history(history).stream();
-
-        let msg_id = message_id.to_string();
-        let channel_clone = channel.clone();
-        let cancel_clone = cancel.clone();
-
-        let mut accumulated = String::new();
-
-        loop {
-            tokio::select! {
-                _ = cancel_clone.cancelled() => {
-                    if let Some(p) = &persistence {
-                        p.flush(&accumulated);
-                    }
-                    let _ = channel_clone.send(StreamChunk::Complete {
-                        message_id: msg_id.clone(),
+            match result {
+                None => {
+                    let _ = channel.send(StreamChunk::Complete {
+                        message_id,
                         content: accumulated,
-                        stop_reason: "cancelled".to_string(),
+                        stop_reason: "cancelled".into(),
                         tokens_used: budget.tokens_used,
                         tokens_limit: budget.tokens_limit,
                         truncated_count: budget.truncated_count,
@@ -175,130 +67,147 @@ impl AiService {
                         cancelled: true,
                         memory: budget.memory,
                     });
-                    return;
                 }
-                item = stream.next() => {
-                    match item {
-                        None => {
-                            if let Some(p) = &persistence {
-                                p.flush(&accumulated);
-                            }
-                            let _ = channel_clone.send(StreamChunk::Complete {
-                                message_id: msg_id,
-                                content: accumulated,
-                                stop_reason: "end".to_string(),
-                                tokens_used: budget.tokens_used,
-                                tokens_limit: budget.tokens_limit,
-                                truncated_count: budget.truncated_count,
-                                lorebook_details,
-                                cancelled: false,
-                                memory: budget.memory,
-                            });
-                            return;
-                        }
-                        Some(Ok(MultiTurnStreamItem::StreamAssistantItem(
-                            Item::Event(StreamEvent::Text { text, .. }),
-                        ))) => {
-                            accumulated.push_str(&text);
-                            // Persist on every token (fire-and-forget) so a
-                            // crash/close mid-stream leaves the latest partial
-                            // in SQLite — the only loss window is the DbWorker's
-                            // inherent processing lag, not an artificial delay.
-                            if let Some(p) = &persistence {
-                                p.flush(&accumulated);
-                            }
-                            if channel_clone
-                                .send(StreamChunk::Token { content: text })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                        Some(Ok(MultiTurnStreamItem::FinalResponse(res))) => {
-                            let raw_content = res.output();
-                            let transformed_content = if !regex_scripts.is_empty() {
-                                crate::service::regex::apply_regex_scripts(&raw_content, &regex_scripts)
-                            } else {
-                                raw_content
-                            };
-                            let final_content = if transformed_content.is_empty() {
-                                accumulated
-                            } else {
-                                transformed_content
-                            };
-                            if let Some(p) = &persistence {
-                                p.flush(&final_content);
-                            }
-                            // Extract response token usage from the provider
-                            // when reported; otherwise estimate via tiktoken.
-                            // The reported `tokens_used` is prompt budget +
-                            // response tokens (total context consumed).
-                            let usage = res.usage;
-                            let response_tokens = usage
-                                .output_tokens
-                                .filter(|&n| n > 0)
-                                .map(|n| n as usize)
-                                .unwrap_or_else(|| {
-                                    crate::service::token_count::TokenCountService::new()
-                                        .count_tokens(&final_content)
-                                });
-                            let _ = channel_clone.send(StreamChunk::Complete {
-                                message_id: msg_id,
-                                content: final_content,
-                                stop_reason: "end".to_string(),
-                                tokens_used: budget.tokens_used.saturating_add(response_tokens),
-                                tokens_limit: budget.tokens_limit,
-                                truncated_count: budget.truncated_count,
-                                lorebook_details,
-                                cancelled: false,
-                                memory: budget.memory,
-                            });
-                            return;
-                        }
-                        Some(Ok(_)) => {}
-                        Some(Err(e)) => {
-                            let err_str = e.to_string();
-                            let _ = channel_clone.send(StreamChunk::Error {
-                                error: err_str.clone(),
-                                error_type: classify_error(&err_str),
-                            });
-                            return;
-                        }
+                Some(Err(error)) => {
+                    let _ = channel.send(StreamChunk::Error {
+                        error_type: classify_error(&error),
+                        error,
+                    });
+                }
+                Some(Ok(response)) => {
+                    let raw = response_text(&response);
+                    let raw = if raw.is_empty() { accumulated } else { raw };
+                    let content = crate::service::regex::apply_regex_scripts(&raw, &regex_scripts);
+                    let response_tokens = if response.usage.output > 0 {
+                        response.usage.output as usize
+                    } else {
+                        crate::service::token_count::TokenCountService::new().count_tokens(&content)
+                    };
+                    let stop_reason = match response.stop_reason {
+                        Some(animist::provider::StopReason::MaxTokens) => "length",
+                        Some(animist::provider::StopReason::ContextWindowExceeded) => "error",
+                        _ => "end",
                     }
+                    .to_string();
+                    if let Some(p) = &persistence {
+                        p.flush(&content);
+                    }
+                    let _ = channel.send(StreamChunk::Complete {
+                        message_id,
+                        content,
+                        stop_reason,
+                        tokens_used: budget.tokens_used.saturating_add(response_tokens),
+                        tokens_limit: budget.tokens_limit,
+                        truncated_count: budget.truncated_count,
+                        lorebook_details,
+                        cancelled: false,
+                        memory: budget.memory,
+                    });
                 }
             }
-        }
+            if let Some(hook) = on_complete {
+                hook();
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::test_http::{channel, chat_body, hanging_server, next_event, server};
+    use crate::domain::provider::ProviderType;
 
-    #[test]
-    fn test_split_last_prompt_empty() {
-        let (prompt, history) = AiService::split_last_prompt(vec![]);
-        assert!(matches!(prompt, Message::User { .. }));
-        assert!(history.is_empty());
+    #[tokio::test]
+    async fn completion_applies_regex_persists_final_text_and_reports_usage() {
+        let (url, server) = server(200, chat_body("Hello", true)).await;
+        let mut provider = ProviderConfig::new("Fixture".into(), ProviderType::OpenAI);
+        provider.base_url = Some(url);
+        let (channel, mut events) = channel();
+        let (db, writes) = std::sync::mpsc::channel();
+        let message = crate::domain::conversation::Message::new(
+            "conversation".into(),
+            crate::domain::conversation::MessageRole::Assistant,
+            "".into(),
+        );
+        let mut regex = RegexScript::new("character".into(), "Replacement".into());
+        regex.find_pattern = "Hello".into();
+        regex.replace_pattern = "Goodbye".into();
+        let (hook_tx, hook_rx) = tokio::sync::oneshot::channel();
+        AiService::stream_chat(
+            &provider,
+            "",
+            vec![PromptMessage::user("Hello")],
+            "fixture-key",
+            GenerationParams::default(),
+            "message".into(),
+            channel,
+            CancellationToken::new(),
+            BudgetInfo {
+                tokens_used: 10,
+                tokens_limit: 100,
+                ..Default::default()
+            },
+            vec![regex],
+            vec![],
+            Some(MessagePersistence::new(db, message)),
+            Some(Box::new(move || {
+                let _ = hook_tx.send(());
+            })),
+        );
+        let token = next_event(&mut events).await;
+        assert_eq!(token["event"], "token");
+        assert_eq!(token["data"]["content"], "Hello");
+        let complete = next_event(&mut events).await;
+        assert_eq!(complete["event"], "complete");
+        assert_eq!(complete["data"]["content"], "Goodbye");
+        assert_eq!(complete["data"]["tokensUsed"], 17);
+        assert_eq!(complete["data"]["stopReason"], "end");
+        hook_rx.await.unwrap();
+        let contents: Vec<_> = writes
+            .try_iter()
+            .filter_map(|command| match command {
+                crate::db::DbCommand::UpdateMessageContent { content, .. } => Some(content),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(contents.last().unwrap(), "Goodbye");
+        server.await.unwrap();
     }
 
-    #[test]
-    fn test_split_last_prompt_single() {
-        let msgs = vec![Message::user("hello")];
-        let (prompt, history) = AiService::split_last_prompt(msgs);
-        assert!(matches!(prompt, Message::User { .. }));
-        assert!(history.is_empty());
-    }
-
-    #[test]
-    fn test_split_last_prompt_multiple() {
-        let msgs = vec![
-            Message::user("first"),
-            Message::assistant("second"),
-            Message::user("third"),
-        ];
-        let (prompt, history) = AiService::split_last_prompt(msgs);
-        assert!(matches!(prompt, Message::User { .. }));
-        assert_eq!(history.len(), 2);
+    #[tokio::test]
+    async fn cancellation_keeps_partial_text_calls_hook_and_closes_exchange() {
+        let (url, server) = hanging_server().await;
+        let mut provider = ProviderConfig::new("Fixture".into(), ProviderType::OpenAI);
+        provider.base_url = Some(url);
+        let (channel, mut events) = channel();
+        let cancel = CancellationToken::new();
+        let (hook_tx, hook_rx) = tokio::sync::oneshot::channel();
+        AiService::stream_chat(
+            &provider,
+            "",
+            vec![PromptMessage::user("Hello")],
+            "fixture-key",
+            GenerationParams::default(),
+            "message".into(),
+            channel,
+            cancel.clone(),
+            BudgetInfo::default(),
+            vec![],
+            vec![],
+            None,
+            Some(Box::new(move || {
+                let _ = hook_tx.send(());
+            })),
+        );
+        assert_eq!(next_event(&mut events).await["data"]["content"], "Partial");
+        cancel.cancel();
+        let complete = next_event(&mut events).await;
+        assert_eq!(complete["event"], "complete");
+        assert_eq!(complete["data"]["content"], "Partial");
+        assert_eq!(complete["data"]["cancelled"], true);
+        hook_rx.await.unwrap();
+        server.await.unwrap();
+        assert!(events.try_recv().is_err());
     }
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Provider, ProviderType, ProviderModelEntry } from '$lib/types';
+	import { INFERENCE_PROVIDER_TYPES, providerRequiresApiKey } from '$lib/types';
 	import { app } from '$lib/stores/app.svelte';
 	import {
 		Dialog,
@@ -81,11 +82,11 @@
 
 	// Detection is offered when a type is chosen, isn't Azure (different auth),
 	// and either a key is available (entered in create mode, or stored in edit
-	// mode) or the provider is Ollama (no key needed).
+	// mode) or the provider is local (keys are optional).
 	let can_detect_models = $derived(
 		!!form_provider_type &&
-			form_provider_type !== 'azure_openai' &&
-			(isOllamaType() ||
+			INFERENCE_PROVIDER_TYPES.has(form_provider_type) &&
+			(isLocalProvider() ||
 				(mode === 'edit' ? !!provider?.has_api_key : form_api_key.trim().length > 0))
 	);
 
@@ -105,11 +106,15 @@
 		perplexity: { base_url: 'https://api.perplexity.ai', model: 'llama-3.1-sonar-small-128k-online' },
 		xai: { base_url: 'https://api.x.ai/v1', model: 'grok-2-mini' },
 		ollama: { base_url: 'http://localhost:11434', model: 'llama3.2' },
+		synthetic: { base_url: 'https://api.synthetic.new/openai/v1', model: 'hf:deepseek-ai/DeepSeek-V3.1' },
+		llama_cpp: { base_url: 'http://localhost:9931/v1', model: 'default' },
+		omlx: { base_url: 'http://localhost:8000/v1', model: 'default' },
+		zai_coding_plan: { base_url: 'https://api.z.ai/api/coding/paas/v4', model: 'glm-4.7' },
 		custom_openai_compatible: { base_url: null, model: '' }
 	};
 
-	function isOllamaType(): boolean {
-		return form_provider_type === 'ollama';
+	function isLocalProvider(): boolean {
+		return !!form_provider_type && !providerRequiresApiKey(form_provider_type);
 	}
 
 	// ── Initialize form ───────────────────────────────────────────────────
@@ -345,8 +350,8 @@
 			base_url_error = '';
 		}
 
-		// API key required for non-Ollama in create mode when keyring available
-		if (mode === 'create' && !isOllamaType() && keyringAvailable && !form_api_key.trim()) {
+		// Local server authentication is optional.
+		if (mode === 'create' && !isLocalProvider() && keyringAvailable && !form_api_key.trim()) {
 			api_key_error = 'API key is required.';
 			valid = false;
 		} else {
@@ -511,29 +516,29 @@
 					<optgroup label="Cloud">
 						<option value="openai">OpenAI</option>
 						<option value="anthropic">Anthropic</option>
-						<option value="gemini">Gemini</option>
-						<option value="cohere">Cohere</option>
-						<option value="mistral">Mistral</option>
-						<option value="deepseek">DeepSeek</option>
-						<option value="groq">Groq</option>
-						<option value="azure_openai">Azure OpenAI</option>
-						<option value="huggingface">HuggingFace</option>
-						<option value="perplexity">Perplexity</option>
-						<option value="xai">xAI</option>
+						<option value="synthetic">Synthetic</option>
+						<option value="zai_coding_plan">Z.AI Coding Plan</option>
 					</optgroup>
 					<optgroup label="Local">
 						<option value="ollama">Ollama</option>
+						<option value="llama_cpp">llama.cpp</option>
+						<option value="omlx">oMLX</option>
 					</optgroup>
-					<optgroup label="Gateway">
-						<option value="openrouter">OpenRouter</option>
-						<option value="together">Together</option>
-					</optgroup>
+					{#if mode === 'edit' && provider && !INFERENCE_PROVIDER_TYPES.has(provider.provider_type)}
+						<option value={provider.provider_type}>{provider.provider_type} (legacy)</option>
+					{/if}
 					<optgroup label="Custom">
 						<option value="custom_openai_compatible">OpenAI-compatible</option>
 					</optgroup>
 				</Select>
 				{#if type_error}
 					<p class="text-xs text-(--color-destructive)">{type_error}</p>
+				{/if}
+				{#if form_provider_type && !INFERENCE_PROVIDER_TYPES.has(form_provider_type)}
+					<p class="text-xs text-(--color-warning)">This saved provider no longer supports inference. Add an Animist provider or a custom OpenAI-compatible endpoint. Your saved settings and key are retained.</p>
+				{/if}
+				{#if form_provider_type === 'zai_coding_plan'}
+					<p class="text-xs text-(--color-subtle)">Use a Coding Plan key, not a pay-as-you-go key. Model detection may be empty; add your model ID manually. Check your subscription’s application eligibility.</p>
 				{/if}
 			</div>
 
@@ -554,9 +559,9 @@
 		</div>
 
 		<!-- ── API Key section ────────────────────────────────────────────── -->
-		{#if !isOllamaType()}
+		{#if form_provider_type !== 'ollama'}
 			<div class="space-y-1">
-				<label for="provider-api-key" class="text-xs text-(--color-subtle)">API Key</label>
+				<label for="provider-api-key" class="text-xs text-(--color-subtle)">API key{isLocalProvider() ? ' (optional)' : ''}</label>
 				<div class="flex items-center gap-2">
 					<Input
 						id="provider-api-key"
@@ -586,7 +591,7 @@
 					<p class="text-xs text-(--color-destructive)">{api_key_error}</p>
 				{/if}
 				{#if !keyringAvailable}
-					<p class="text-xs text-(--color-subtle)">API keys cannot be stored without an OS keychain. You can still configure Ollama (local) providers.</p>
+					<p class="text-xs text-(--color-subtle)">API keys cannot be stored without an OS keychain. Local Ollama, llama.cpp, and oMLX servers can still run without keys.</p>
 				{/if}
 			</div>
 		{/if}

@@ -5,6 +5,22 @@ All notable changes to **Revelry** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Replaced rig with Animist 0.6.0 for inference, model discovery, and remote
+  embedding protocols. Local ONNX embeddings now use fastembed directly.
+- Provider creation now offers OpenAI, Anthropic, Ollama, Synthetic, llama.cpp,
+  oMLX, Z.AI Coding Plan, and custom OpenAI-compatible endpoints. Legacy provider
+  records and keychain entries remain intact, but unsupported inference types
+  must be replaced with a supported provider or custom endpoint.
+- System messages (including at-depth lore, steering, and post-history
+  instructions) retain their roles and positions through Animist 0.6.0 on
+  OpenAI-compatible APIs. Anthropic explicitly retains the privileged-preamble
+  fallback because its API does not support at-depth system messages.
+  See `docs/animist-migration.md`.
+
 ## [0.3.0]
 
 ### Added

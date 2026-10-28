@@ -207,13 +207,17 @@ async fn load_chat_context(
     };
 
     // 6. Load API key
+    if !provider.provider_type.supports_inference() {
+        let _ = channel.send(StreamChunk::Error {
+            error: "This legacy provider no longer supports inference. Select an Animist provider or configure a custom OpenAI-compatible endpoint in Settings.".into(),
+            error_type: "provider_error".into(),
+        });
+        return Ok(None);
+    }
     let provider_id_for_key = provider.id.clone();
     let provider_type = provider.provider_type.clone();
     let api_key_result = tokio::task::spawn_blocking(move || {
-        if !provider_type.requires_api_key() {
-            return Ok(String::new());
-        }
-        crate::secrets::KeyringStore::load_key(&provider_id_for_key)
+        crate::secrets::KeyringStore::load_provider_key(&provider_id_for_key, &provider_type)
     })
     .await
     .map_err(|e| AppError::keyring(format!("Keyring task failed: {}", e)))?;
@@ -764,7 +768,7 @@ fn assemble_prompt(
     target_response_length: Option<u64>,
 ) -> (
     String,
-    Vec<rig::completion::Message>,
+    Vec<crate::ai::PromptMessage>,
     BudgetInfo,
     Vec<LorebookActivationDetail>,
 ) {
@@ -787,13 +791,13 @@ fn assemble_prompt(
         None => {
             // No character — use minimal fallback prompt
             let preamble = "You are a helpful assistant.".to_string();
-            let chat_history: Vec<rig::completion::Message> = messages
+            let chat_history: Vec<crate::ai::PromptMessage> = messages
                 .iter()
                 .filter(|m| !m.content.is_empty())
                 .map(|msg| match msg.role {
-                    MessageRole::User => rig::completion::Message::user(&msg.content),
-                    MessageRole::Assistant => rig::completion::Message::assistant(&msg.content),
-                    MessageRole::System => rig::completion::Message::system(&msg.content),
+                    MessageRole::User => crate::ai::PromptMessage::user(&msg.content),
+                    MessageRole::Assistant => crate::ai::PromptMessage::assistant(&msg.content),
+                    MessageRole::System => crate::ai::PromptMessage::system(&msg.content),
                 })
                 .collect();
             let preamble_tokens = token_svc.count_tokens(&preamble);

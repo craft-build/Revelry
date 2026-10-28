@@ -134,7 +134,7 @@
 				</label>
 				{#if availableProviders.length === 0}
 					<p class="text-sm text-(--color-muted)">
-						No enabled providers with API keys configured.
+						No supported providers are ready. Enable a provider and add its API key if required.
 						<a href="/settings" class="inline-flex items-center gap-1 text-(--color-accent-vivid) hover:underline">
 							<Settings class="size-3" />
 							Add a provider

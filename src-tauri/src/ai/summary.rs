@@ -3,10 +3,10 @@
 //! — works with zero embedding setup.
 
 use crate::domain::conversation::{Message, MessageRole};
-use crate::domain::provider::{ProviderConfig, ProviderType};
+use crate::domain::provider::ProviderConfig;
 
-use super::providers::{build_agent, with_native_client};
-use super::GenerationParams;
+use super::providers::{response_text, stream_completion};
+use super::{GenerationParams, PromptMessage};
 
 /// Minimum total messages before summary maintenance kicks in at all — short
 /// conversations never need a summary.
@@ -69,27 +69,23 @@ pub async fn generate_summary(
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(SUMMARY_TIMEOUT_SECS),
         async {
-            with_native_client!(
+            let response = stream_completion(
                 &provider_type,
                 base_url.as_deref(),
-                api_key,
                 model_name,
-                model,
-                {
-                    let agent =
-                        build_agent(model, SUMMARY_PREAMBLE, &params, &serde_json::Map::new());
-                    let response = agent
-                        .prompt(prompt.as_str())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let output = response.output();
-                    if output.trim().is_empty() {
-                        Err("summary came back empty".to_string())
-                    } else {
-                        Ok(output)
-                    }
-                }
+                SUMMARY_PREAMBLE,
+                vec![PromptMessage::user(prompt)],
+                api_key,
+                &params,
+                |_| Ok(()),
             )
+            .await?;
+            let output = response_text(&response);
+            if output.trim().is_empty() {
+                Err("summary came back empty".to_string())
+            } else {
+                Ok(output)
+            }
         },
     )
     .await
@@ -106,5 +102,42 @@ mod tests {
     fn test_summary_constants_sane() {
         assert!(SUMMARY_MIN_TOTAL_MESSAGES > SUMMARY_TRIGGER_NEW_MESSAGES);
         assert!(SUMMARY_TRIGGER_NEW_MESSAGES >= 4);
+    }
+
+    #[tokio::test]
+    async fn story_summary_uses_animist_and_retains_previous_summary() {
+        let (url, server) = crate::ai::test_http::server(
+            200,
+            crate::ai::test_http::chat_body("Updated story", true),
+        )
+        .await;
+        let mut provider = ProviderConfig::new(
+            "Fixture".into(),
+            crate::domain::provider::ProviderType::OpenAI,
+        );
+        provider.base_url = Some(url);
+        let messages = [Message::new(
+            "conversation".into(),
+            MessageRole::User,
+            "Found a map".into(),
+        )];
+        let summary = generate_summary(
+            &provider,
+            "fixture",
+            "fixture-key",
+            Some("A traveller arrived"),
+            &messages,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary, "Updated story");
+        let (_, request) = server.await.unwrap();
+        assert_eq!(request["temperature"], 0.3);
+        assert_eq!(request["max_completion_tokens"], 1024);
+        let prompt = request["messages"][1]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(prompt.contains("A traveller arrived"));
+        assert!(prompt.contains("Found a map"));
     }
 }

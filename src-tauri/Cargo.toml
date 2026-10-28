@@ -5,6 +5,7 @@ description = "AI roleplay desktop application"
 license = "MIT"
 authors = ["Jarrett Tierney <akarifur@pm.me>"]
 edition = "2021"
+rust-version = "1.95"
 
 [lib]
 name = "revelry_lib"
@@ -33,8 +34,8 @@ tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros"] }
 tracing = "0.1"
 keyring = "4.1"
 keyring-core = "1.0"
-rig = { version = "0.44", features = ["fastembed"] }
-futures = "0.3"
+animist = "=0.6.0"
+fastembed = "4.9.1"
 tokio-util = { version = "0.7", features = ["rt"] }
 tiktoken-rs = "0.12"
 png = "0.18"

@@ -59,6 +59,9 @@ pub async fn set_embedding_config(
         if !provider.enabled {
             return Err("Embedding provider is disabled".to_string());
         }
+        if !provider.provider_type.supports_embeddings() {
+            return Err("This provider no longer has a supported embedding API. Select an Animist embedding provider or a custom OpenAI-compatible endpoint.".into());
+        }
         if provider.provider_type.requires_api_key() {
             let pid = provider.id.clone();
             let has_key = tokio::task::spawn_blocking(move || {

@@ -260,7 +260,35 @@ export type ProviderType =
   | "huggingface"
   | "perplexity"
   | "xai"
-  | "custom_openai_compatible";
+  | "custom_openai_compatible"
+  | "synthetic"
+  | "llama_cpp"
+  | "omlx"
+  | "zai_coding_plan";
+
+/** Legacy types above remain readable for saved provider configurations. */
+export const INFERENCE_PROVIDER_TYPES: ReadonlySet<ProviderType> = new Set([
+  "openai",
+  "anthropic",
+  "ollama",
+  "synthetic",
+  "llama_cpp",
+  "omlx",
+  "zai_coding_plan",
+  "custom_openai_compatible",
+]);
+
+export function providerRequiresApiKey(type: ProviderType): boolean {
+  return type !== "ollama" && type !== "llama_cpp" && type !== "omlx";
+}
+
+export function providerCanInfer(provider: Provider): boolean {
+  return (
+    provider.enabled &&
+    INFERENCE_PROVIDER_TYPES.has(provider.provider_type) &&
+    (provider.has_api_key || !providerRequiresApiKey(provider.provider_type))
+  );
+}
 
 export interface ProviderModelEntry {
   name: string;

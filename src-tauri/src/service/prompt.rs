@@ -72,11 +72,11 @@ pub struct RecalledMemory {
 }
 
 /// An assembled prompt ready to send to the AI provider.
-/// Contains the system prompt (preamble) and chat history as rig messages.
+/// Contains the system prompt (preamble) and provider-neutral chat history.
 #[derive(Clone, Debug)]
 pub struct AssembledPrompt {
     pub preamble: String,
-    pub chat_history: Vec<rig::completion::Message>,
+    pub chat_history: Vec<crate::ai::PromptMessage>,
     /// Total tokens used in the assembled prompt (preamble + history + overhead).
     pub tokens_used: usize,
     /// Number of messages truncated from history due to budget constraints.
@@ -611,14 +611,14 @@ fn truncate_history_oldest_first(
     }
 }
 
-/// Converts domain messages to rig messages.
+/// Converts domain messages to provider-neutral prompt messages.
 /// System messages (including steering) have template variables resolved so that
 /// `{{user}}` and `{{char}}` become actual names that the LLM can understand.
 fn build_chat_history(
     messages: &[Message],
     persona: Option<&Persona>,
     character: Option<&CharacterCardV2>,
-) -> Vec<rig::completion::Message> {
+) -> Vec<crate::ai::PromptMessage> {
     messages
         .iter()
         .filter(|m| !m.content.is_empty()) // Skip empty messages
@@ -633,9 +633,9 @@ fn build_chat_history(
                 msg.content.clone()
             };
             match msg.role {
-                MessageRole::User => rig::completion::Message::user(&content),
-                MessageRole::Assistant => rig::completion::Message::assistant(&content),
-                MessageRole::System => rig::completion::Message::system(&content),
+                MessageRole::User => crate::ai::PromptMessage::user(&content),
+                MessageRole::Assistant => crate::ai::PromptMessage::assistant(&content),
+                MessageRole::System => crate::ai::PromptMessage::system(&content),
             }
         })
         .collect()
@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         // {{user}} should be resolved to "User" (no persona → default "User")
         let content = match &history[0] {
-            rig::completion::Message::System { content } => content.clone(),
+            crate::ai::PromptMessage::System { content } => content.clone(),
             _ => panic!("Expected system message"),
         };
         assert!(

@@ -1,16 +1,12 @@
 use crate::domain::provider::{ProviderConfig, ProviderType};
 
-use futures::StreamExt;
-use rig::agent::{Agent, MultiTurnStreamItem};
-use rig::completion::Message;
-use rig::streaming::{Item, StreamEvent};
 use tauri::ipc::Channel;
 use tokio_util::sync::CancellationToken;
 
-use super::providers::{build_agent, with_native_client};
+use super::providers::{response_text, stream_completion};
 use super::util::classify_error;
 use super::AiService;
-use super::{GenerateCharacterChunk, GeneratedCharacterData, GenerationParams};
+use super::{GenerateCharacterChunk, GeneratedCharacterData, GenerationParams, PromptMessage};
 
 /// System prompt for the character generation command.
 /// Instructs the LLM to output a CharacterCardV2-compatible JSON object.
@@ -85,7 +81,7 @@ impl AiService {
         });
     }
 
-    /// Dispatches to the correct rig provider client and runs the generation stream.
+    /// Dispatches through Animist and parses the assembled generation response.
     /// On completion, parses the accumulated JSON into GeneratedCharacterData.
     #[allow(clippy::too_many_arguments)]
     async fn run_generate_stream(
@@ -99,86 +95,39 @@ impl AiService {
         channel: &Channel<GenerateCharacterChunk>,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
-        let additional = Self::build_additional_params(provider_type, params);
-
-        let prompt = Message::user(idea);
-
-        with_native_client!(provider_type, base_url, api_key, model_name, model, {
-            let agent = build_agent(model, system_prompt, params, &additional);
-            Self::build_and_stream_generation(&agent, prompt, channel, cancel).await
-        })
-    }
-
-    /// Stream a response from the built agent and parse it as GeneratedCharacterData.
-    async fn build_and_stream_generation(
-        agent: &Agent,
-        prompt: Message,
-        channel: &Channel<GenerateCharacterChunk>,
-        cancel: &CancellationToken,
-    ) -> Result<(), String> {
-        let mut stream = agent.prompt(prompt).history(Vec::<Message>::new()).stream();
-
-        let channel_clone = channel.clone();
-        let cancel_clone = cancel.clone();
-
         let mut accumulated = String::new();
-
-        tokio::select! {
-            _ = cancel_clone.cancelled() => {
-                let _ = channel_clone.send(GenerateCharacterChunk::Error {
-                    error: "Generation cancelled.".to_string(),
-                    error_type: "cancelled".to_string(),
+        let response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                let _ = channel.send(GenerateCharacterChunk::Error {
+                    error: "Generation cancelled.".into(), error_type: "cancelled".into(),
+                });
+                return Ok(());
+            }
+            response = stream_completion(
+                provider_type, base_url, model_name, system_prompt,
+                vec![PromptMessage::user(idea)], api_key, params,
+                |text| {
+                    accumulated.push_str(&text);
+                    channel.send(GenerateCharacterChunk::Token { content: text }).map_err(|e| e.to_string())
+                },
+            ) => response?,
+        };
+        let text = response_text(&response);
+        let text = if text.is_empty() { accumulated } else { text };
+        match Self::parse_generated_character(&text) {
+            Ok(character) => {
+                let _ = channel.send(GenerateCharacterChunk::Complete {
+                    character: Box::new(character),
                 });
             }
-            _ = async {
-                while let Some(item) = stream.next().await {
-                    match item {
-                        Ok(MultiTurnStreamItem::StreamAssistantItem(
-                            Item::Event(StreamEvent::Text { text, .. }),
-                        )) => {
-                            accumulated.push_str(&text);
-                            if channel_clone
-                                .send(GenerateCharacterChunk::Token { content: text })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                        Ok(MultiTurnStreamItem::FinalResponse(_)) => {
-                            // Parse accumulated text as GeneratedCharacterData
-                            let parsed = Self::parse_generated_character(&accumulated);
-                            match parsed {
-                                Ok(character) => {
-                                    let _ = channel_clone.send(GenerateCharacterChunk::Complete {
-                                        character: Box::new(character),
-                                    });
-                                }
-                                Err(parse_err) => {
-                                    let _ = channel_clone.send(GenerateCharacterChunk::Error {
-                                        error: format!(
-                                            "Failed to parse generated character: {}",
-                                            parse_err
-                                        ),
-                                        error_type: "parse_error".to_string(),
-                                    });
-                                }
-                            }
-                            break;
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            let err_str = e.to_string();
-                            let _ = channel_clone.send(GenerateCharacterChunk::Error {
-                                error: err_str.clone(),
-                                error_type: classify_error(&err_str),
-                            });
-                            break;
-                        }
-                    }
-                }
-            } => {}
-        }
-
+            Err(error) => {
+                let _ = channel.send(GenerateCharacterChunk::Error {
+                    error: format!("Failed to parse generated character: {error}"),
+                    error_type: "parse_error".into(),
+                });
+            }
+        };
         Ok(())
     }
 
@@ -321,5 +270,69 @@ impl AiService {
         }
 
         Err("No JSON content found in LLM response".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::test_http::{channel, chat_body, hanging_server, next_event, server};
+
+    #[tokio::test]
+    async fn generated_character_stream_finishes_with_parsed_card() {
+        let (url, server) = server(
+            200,
+            chat_body(r#"{"name":"Fox","description":"Night visitor"}"#, true),
+        )
+        .await;
+        let (channel, mut events) = channel();
+        AiService::run_generate_stream(
+            &ProviderType::OpenAI,
+            Some(&url),
+            "fixture",
+            GENERATE_CHARACTER_SYSTEM_PROMPT,
+            "A fox",
+            "fixture-key",
+            &GenerationParams::default(),
+            &channel,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next_event(&mut events).await["event"], "token");
+        let complete = next_event(&mut events).await;
+        assert_eq!(complete["event"], "complete");
+        assert_eq!(complete["data"]["character"]["name"], "Fox");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_character_generation_emits_one_terminal_error() {
+        let (url, server) = hanging_server().await;
+        let (channel, mut events) = channel();
+        let cancel = CancellationToken::new();
+        let params = GenerationParams::default();
+        let run = AiService::run_generate_stream(
+            &ProviderType::OpenAI,
+            Some(&url),
+            "fixture",
+            "",
+            "A fox",
+            "fixture-key",
+            &params,
+            &channel,
+            &cancel,
+        );
+        let cancel_on_token = async {
+            assert_eq!(next_event(&mut events).await["event"], "token");
+            cancel.cancel();
+            let error = next_event(&mut events).await;
+            assert_eq!(error["event"], "error");
+            assert_eq!(error["data"]["errorType"], "cancelled");
+        };
+        let (result, ()) = tokio::join!(run, cancel_on_token);
+        result.unwrap();
+        server.await.unwrap();
+        assert!(events.try_recv().is_err());
     }
 }

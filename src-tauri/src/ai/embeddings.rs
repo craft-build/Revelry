@@ -1,5 +1,5 @@
 //! Embedding service: resolves the configured embedder (a remote provider via
-//! rig — including OpenAI-compatible endpoints like Synthetic — or a local
+//! Animist — including its OpenAI-compatible embedding protocol — or a local
 //! fastembed model), caches query vectors, and maintains the derived vector
 //! index in SQLite. Everything here fails soft: callers treat any error as
 //! "embeddings unavailable" and fall back to the no-embedding path.
@@ -80,30 +80,84 @@ const QUERY_CACHE_CAPACITY: usize = 64;
 
 /// A resolved embedding model behind a stable `model_key`.
 pub enum Embedder {
-    Remote(rig::DynModel<rig::operation::Embedding>),
-    Local(rig::DynModel<rig::operation::Embedding>),
+    Remote {
+        provider: animist::provider::EmbeddingProvider,
+        model: animist::provider::EmbeddingModel,
+    },
+    OpenAICompatible {
+        client: animist::reqwest::Client,
+        base_url: String,
+        api_key: String,
+        model: animist::provider::EmbeddingModel,
+    },
+    Local(Arc<fastembed::TextEmbedding>),
 }
 
 impl Embedder {
     pub async fn embed_text(&self, text: &str) -> Result<Vec<f32>, String> {
         match self {
-            Embedder::Remote(model) => {
-                let embedding = model.embed_text(text).await.map_err(|e| e.to_string())?;
-                Ok(embedding.vec.into_iter().map(|v| v as f32).collect())
+            Embedder::Remote { provider, model } => {
+                let request = animist::provider::EmbeddingRequest::builder()
+                    .input(vec![text.to_string()])
+                    .build();
+                let response = provider
+                    .embed(model, &request)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                response
+                    .embeddings
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "Embedding response was empty".into())
+            }
+            Embedder::OpenAICompatible {
+                client,
+                base_url,
+                api_key,
+                model,
+            } => {
+                use animist::protocol::EmbeddingProtocol;
+                let request = animist::provider::EmbeddingRequest::builder()
+                    .input(vec![text.to_string()])
+                    .build();
+                let protocol = animist::protocol::openai::Embeddings;
+                let body = protocol
+                    .request(model, &request)
+                    .map_err(|e| e.to_string())?;
+                let response = client
+                    .post(format!("{}/embeddings", base_url.trim_end_matches('/')))
+                    .bearer_auth(api_key)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                // Do not include upstream bodies: they can contain private inputs.
+                let response = response.error_for_status().map_err(|e| e.to_string())?;
+                let response = protocol
+                    .assemble(response, model, &request)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                response
+                    .embeddings
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "Embedding response was empty".into())
             }
             Embedder::Local(model) => {
                 // fastembed inference blocks the calling thread (in-process
                 // ONNX) — keep it off the async runtime workers.
-                let model = Arc::new(model.clone());
+                let model = Arc::clone(model);
                 let text = text.to_string();
-                let handle = tokio::task::spawn_blocking(move || {
-                    futures::executor::block_on(async {
-                        model.embed_text(&text).await.map_err(|e| e.to_string())
-                    })
+                tokio::task::spawn_blocking(move || {
+                    model
+                        .embed(vec![text], None)
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| "Local embedding response was empty".to_string())
                 })
                 .await
-                .map_err(|e| format!("local embedding task failed: {e}"))??;
-                Ok(handle.vec.into_iter().map(|v| v as f32).collect())
+                .map_err(|e| format!("local embedding task failed: {e}"))?
             }
         }
     }
@@ -120,10 +174,10 @@ pub fn local_model_choices() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
-fn local_model_from_key(key: &str) -> Result<rig::fastembed::FastembedModel, String> {
+fn local_model_from_key(key: &str) -> Result<fastembed::EmbeddingModel, String> {
     match key {
-        "nomic-embed-text-v1.5" => Ok(rig::fastembed::FastembedModel::NomicEmbedTextV15),
-        "bge-small-en-v1.5" => Ok(rig::fastembed::FastembedModel::BGESmallENV15),
+        "nomic-embed-text-v1.5" => Ok(fastembed::EmbeddingModel::NomicEmbedTextV15),
+        "bge-small-en-v1.5" => Ok(fastembed::EmbeddingModel::BGESmallENV15),
         other => Err(format!("Unknown local embedding model: {other}")),
     }
 }
@@ -159,7 +213,7 @@ struct RuntimeInner {
     loaded: Option<Arc<LoadedEmbedder>>,
     /// Loaded local fastembed handle keyed by the model string; clones share
     /// the ONNX session so the (blocking, downloading) load happens once.
-    local_handle: Option<(String, Arc<rig::fastembed::Fastembed>)>,
+    local_handle: Option<(String, Arc<fastembed::TextEmbedding>)>,
     /// (text, model_key) → vector. Small LRU-ish cache cleared when full.
     query_cache: HashMap<(String, String), Vec<f32>>,
 }
@@ -250,14 +304,9 @@ impl EmbeddingRuntime {
             EmbeddingConfig::Local { model } => {
                 let fast_model = local_model_from_key(model)?;
                 let handle = self.local_handle(&fast_model, model).await?;
-                // A cheap, fresh wire each resolution; the transport (handle)
-                // is the expensive part and stays cached above.
-                let model = handle
-                    .embedding(&fast_model, None)
-                    .map_err(|e| e.to_string())?;
                 Ok(LoadedEmbedder {
                     model_key: model_key_for(config, None),
-                    embedder: Embedder::Local(model.into()),
+                    embedder: Embedder::Local(handle),
                 })
             }
         }
@@ -265,9 +314,9 @@ impl EmbeddingRuntime {
 
     async fn local_handle(
         &self,
-        fast_model: &rig::fastembed::FastembedModel,
+        fast_model: &fastembed::EmbeddingModel,
         model_key: &str,
-    ) -> Result<Arc<rig::fastembed::Fastembed>, String> {
+    ) -> Result<Arc<fastembed::TextEmbedding>, String> {
         if let Some((key, handle)) = self
             .inner
             .lock()
@@ -284,7 +333,10 @@ impl EmbeddingRuntime {
         // async runtime and surface failures as plain strings.
         let fast_model = fast_model.clone();
         let handle = tokio::task::spawn_blocking(move || {
-            rig::fastembed::Fastembed::load(&fast_model).map_err(|e| e.to_string())
+            fastembed::TextEmbedding::try_new(
+                fastembed::InitOptions::new(fast_model).with_show_download_progress(true),
+            )
+            .map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| format!("local model load task failed: {e}"))??;
@@ -337,54 +389,46 @@ impl EmbeddingRuntime {
 
 // ── Remote embedder construction (per provider type) ────────────────────────
 
-/// Builds a rig embedding model from a provider config. Providers without a
-/// rig embedding client are rejected with a clear message; the OpenAI client
-/// (with custom base URL) covers the whole OpenAI-compatible family.
+/// Native Animist embedding clients plus its reusable OpenAI protocol adapter.
+/// Fastembed remains a direct dependency for in-process ONNX inference.
 fn build_remote_embedder(
     provider: &ProviderConfig,
     model: &str,
     api_key: &str,
 ) -> Result<Embedder, String> {
     use crate::domain::provider::ProviderType;
+    use animist::provider::{
+        llama_cpp::{LlamaCpp, LlamaCppConfig},
+        ollama::{Ollama, OllamaConfig},
+        omlx::{Omlx, OmlxConfig},
+        synthetic::{Synthetic, SyntheticConfig},
+        EmbeddingModel, EmbeddingProvider,
+    };
     let base_url = provider.base_url.as_deref();
-    match provider.provider_type {
-        ProviderType::OpenAI => {
-            let client = crate::ai::providers::build_openai_client(api_key, base_url);
-            Ok(Embedder::Remote(
-                client.embedding(model.to_string(), None).into(),
-            ))
-        }
-        ProviderType::CustomOpenAICompatible | ProviderType::AzureOpenAI => {
-            let url = base_url.ok_or("Base URL required for this provider type")?;
-            let client = crate::ai::providers::build_openai_client(api_key, Some(url));
-            Ok(Embedder::Remote(
-                client.embedding(model.to_string(), None).into(),
-            ))
-        }
+    let native = match provider.provider_type {
         ProviderType::Ollama => {
-            let url = base_url.unwrap_or("http://localhost:11434");
-            let client = rig::providers::ollama::OllamaConfig::new()
-                .with_base_url(url)
-                .client();
-            Ok(Embedder::Remote(
-                client.embedding(model.to_string(), None).into(),
-            ))
+            EmbeddingProvider::new(Ollama::new(OllamaConfig {
+                base_url: super::providers::ollama_url(base_url), ..Default::default()
+            }))
         }
-        ProviderType::Gemini => {
-            let client = rig::providers::gemini::Gemini::new(api_key);
-            Ok(Embedder::Remote(
-                client.embedding(model.to_string(), None).into(),
-            ))
+        ProviderType::Synthetic => {
+            let mut config = SyntheticConfig { api_key: Some(api_key.into()), ..Default::default() };
+            if let Some(url) = base_url { config.base_url = url.into(); }
+            EmbeddingProvider::new(Synthetic::new(config).map_err(|e| e.to_string())?)
         }
-        ProviderType::Cohere => {
-            let client = rig::providers::cohere::Cohere::new(api_key);
-            Ok(Embedder::Remote(
-                client.embedding(model.to_string(), None).into(),
-            ))
+        ProviderType::LlamaCpp => {
+            let mut config = LlamaCppConfig { api_key: (!api_key.is_empty()).then(|| api_key.into()), ..Default::default() };
+            if let Some(url) = base_url { config.base_url = url.into(); }
+            EmbeddingProvider::new(LlamaCpp::new(config).map_err(|e| e.to_string())?)
         }
-        // These providers route their /models and (where present) /embeddings
-        // endpoints through the OpenAI-compatible shape at their base URL.
-        ProviderType::Groq
+        ProviderType::Omlx => {
+            let mut config = OmlxConfig { api_key: (!api_key.is_empty()).then(|| api_key.into()), ..Default::default() };
+            if let Some(url) = base_url { config.base_url = url.into(); }
+            EmbeddingProvider::new(Omlx::new(config).map_err(|e| e.to_string())?)
+        }
+        ProviderType::OpenAI
+        | ProviderType::CustomOpenAICompatible
+        | ProviderType::Groq
         | ProviderType::Together
         | ProviderType::Xai
         | ProviderType::Perplexity
@@ -394,19 +438,28 @@ fn build_remote_embedder(
             let url = base_url
                 .or_else(|| provider.provider_type.default_base_url())
                 .ok_or("Base URL required for this provider type")?;
-            let client = crate::ai::providers::build_openai_client(api_key, Some(url));
-            Ok(Embedder::Remote(
-                client.embedding(model.to_string(), None).into(),
-            ))
+            return Ok(Embedder::OpenAICompatible {
+                client: animist::reqwest::Client::new(),
+                base_url: url.into(), api_key: api_key.into(),
+                model: EmbeddingModel::builder().id(model).provider("openai-compatible").build(),
+            });
         }
-        ProviderType::Anthropic | ProviderType::Mistral => Err(format!(
-            "{} does not expose an embedding API",
+        _ => return Err(format!(
+            "{} does not have a supported embedding API. Select an Animist embedding provider or a custom OpenAI-compatible endpoint.",
             serde_json::to_value(&provider.provider_type)
                 .ok()
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
                 .unwrap_or_else(|| "This provider".to_string())
         )),
-    }
+    };
+    let model = EmbeddingModel::builder()
+        .id(model)
+        .provider(native.name())
+        .build();
+    Ok(Embedder::Remote {
+        provider: native,
+        model,
+    })
 }
 
 // ── DB helpers ──────────────────────────────────────────────────────────────
@@ -472,14 +525,14 @@ async fn load_provider(
 }
 
 async fn load_provider_key(provider: &ProviderConfig) -> Result<String, String> {
-    if !provider.provider_type.requires_api_key() {
-        return Ok(String::new());
-    }
     let provider_id = provider.id.clone();
-    tokio::task::spawn_blocking(move || crate::secrets::KeyringStore::load_key(&provider_id))
-        .await
-        .map_err(|e| format!("Keyring task failed: {e}"))?
-        .map_err(|e| format!("No API key for the embedding provider: {e}"))
+    let provider_type = provider.provider_type.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::secrets::KeyringStore::load_provider_key(&provider_id, &provider_type)
+    })
+    .await
+    .map_err(|e| format!("Keyring task failed: {e}"))?
+    .map_err(|e| format!("No API key for the embedding provider: {e}"))
 }
 
 // ── Index maintenance (write reconciliation) ────────────────────────────────
@@ -692,6 +745,40 @@ mod tests {
     }
 
     #[test]
+    fn embedding_capabilities_agree_with_provider_construction() {
+        use crate::domain::provider::ProviderType;
+        for kind in [
+            ProviderType::OpenAI,
+            ProviderType::Anthropic,
+            ProviderType::Ollama,
+            ProviderType::Synthetic,
+            ProviderType::LlamaCpp,
+            ProviderType::Omlx,
+            ProviderType::ZaiCodingPlan,
+            ProviderType::CustomOpenAICompatible,
+            ProviderType::Gemini,
+            ProviderType::Cohere,
+            ProviderType::Mistral,
+            ProviderType::Groq,
+            ProviderType::Together,
+            ProviderType::Xai,
+            ProviderType::Perplexity,
+            ProviderType::HuggingFace,
+            ProviderType::DeepSeek,
+            ProviderType::OpenRouter,
+            ProviderType::AzureOpenAI,
+        ] {
+            let mut provider = ProviderConfig::new("Fixture".into(), kind.clone());
+            provider.base_url = Some("http://127.0.0.1:1/v1".into());
+            assert_eq!(
+                build_remote_embedder(&provider, "fixture", "fixture-key").is_ok(),
+                kind.supports_embeddings(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
     fn test_model_key_for() {
         use crate::domain::provider::ProviderType;
         assert_eq!(model_key_for(&EmbeddingConfig::None, None), "");
@@ -707,5 +794,58 @@ mod tests {
             model: "bge-small-en-v1.5".to_string(),
         };
         assert_eq!(model_key_for(&local, None), "local:bge-small-en-v1.5");
+    }
+
+    #[tokio::test]
+    async fn openai_embeddings_use_animist_protocol_and_preserve_model_ids() {
+        let body = r#"{"model":"embedding-model","data":[{"index":0,"embedding":[0.5,1.5]}],"usage":{"prompt_tokens":2,"total_tokens":2}}"#;
+        let (url, server) = crate::ai::test_http::server(200, body.into()).await;
+        let mut config = ProviderConfig::new(
+            "Fixture".into(),
+            crate::domain::provider::ProviderType::CustomOpenAICompatible,
+        );
+        config.base_url = Some(url);
+        let embedder = build_remote_embedder(&config, "embedding-model", "fixture-key").unwrap();
+        assert_eq!(
+            embedder.embed_text("Exact input").await.unwrap(),
+            vec![0.5, 1.5]
+        );
+        let (headers, request) = server.await.unwrap();
+        assert!(headers.starts_with("POST /v1/embeddings "));
+        assert!(headers
+            .to_lowercase()
+            .contains("authorization: bearer fixture-key"));
+        assert_eq!(request["model"], "embedding-model");
+        assert_eq!(request["input"], serde_json::json!(["Exact input"]));
+    }
+
+    #[tokio::test]
+    async fn malformed_embedding_vectors_are_rejected() {
+        let body = r#"{"model":"m","data":[{"index":1,"embedding":[0.5]}]}"#;
+        let (url, server) = crate::ai::test_http::server(200, body.into()).await;
+        let mut config = ProviderConfig::new(
+            "Fixture".into(),
+            crate::domain::provider::ProviderType::OpenAI,
+        );
+        config.base_url = Some(url);
+        let embedder = build_remote_embedder(&config, "m", "fixture-key").unwrap();
+        assert!(embedder.embed_text("Input").await.is_err());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ollama_embeddings_use_versioned_compatibility_endpoint() {
+        let body = r#"{"model":"nomic-embed-text","data":[{"index":0,"embedding":[0.5,1.5]}]}"#;
+        let (url, server) = crate::ai::test_http::server(200, body.into()).await;
+        let mut config = ProviderConfig::new(
+            "Fixture".into(),
+            crate::domain::provider::ProviderType::Ollama,
+        );
+        config.base_url = Some(url.trim_end_matches("/v1").into());
+        let embedder = build_remote_embedder(&config, "nomic-embed-text", "").unwrap();
+        assert_eq!(embedder.embed_text("Input").await.unwrap(), vec![0.5, 1.5]);
+        let (headers, _) = server.await.unwrap();
+        assert!(headers.starts_with("POST /v1/embeddings "));
+        assert!(!headers.to_lowercase().contains("authorization:"));
     }
 }

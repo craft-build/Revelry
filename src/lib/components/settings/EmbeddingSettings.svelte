@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { app } from '$lib/stores/app.svelte';
 	import { Button, Tag } from '$lib/components/ui';
-	import { LOCAL_EMBEDDING_MODELS, type EmbeddingConfig, type Provider } from '$lib/types';
+	import { LOCAL_EMBEDDING_MODELS, providerRequiresApiKey, type EmbeddingConfig, type Provider } from '$lib/types';
 	import { Brain, Check, Cloud, Download, HardDrive, RefreshCw, Sparkles } from '@lucide/svelte';
 
 	type Source = 'none' | 'remote' | 'local';
@@ -10,10 +10,10 @@
 	const EMBEDDING_PROVIDER_TYPES = new Set([
 		'openai',
 		'custom_openai_compatible',
-		'azure_openai',
 		'ollama',
-		'gemini',
-		'cohere',
+		'synthetic',
+		'llama_cpp',
+		'omlx',
 		'groq',
 		'together',
 		'xai',
@@ -25,7 +25,7 @@
 
 	const eligible_providers = $derived(
 		app.providers.filter(
-			(p) => EMBEDDING_PROVIDER_TYPES.has(p.provider_type) && p.enabled && (p.has_api_key || p.provider_type === 'ollama')
+			(p) => EMBEDDING_PROVIDER_TYPES.has(p.provider_type) && p.enabled && (p.has_api_key || !providerRequiresApiKey(p.provider_type))
 		)
 	);
 

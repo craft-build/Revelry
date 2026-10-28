@@ -2,11 +2,12 @@
 
 AI roleplay desktop application — immersive, private, provider-agnostic.
 
-Built with **Tauri v2** (Rust backend) and **SvelteKit 2 + Svelte 5** (frontend). All data stays local in SQLite. API keys live in your OS keychain, never in the database or code. Supports 15 LLM providers out of the box.
+Built with **Tauri v2** (Rust backend) and **SvelteKit 2 + Svelte 5** (frontend). All data stays local in SQLite. API keys live in your OS keychain, never in the database or code. Inference and remote embedding protocols use **Animist 0.6.0**; in-process local embeddings use **fastembed**.
 
 ## Features
 
-- **Multi-provider AI streaming** — OpenAI, Anthropic, Ollama, Gemini, Cohere, Mistral, Groq, DeepSeek, OpenRouter, xAI, Perplexity, Together, Azure OpenAI, HuggingFace, and any OpenAI-compatible endpoint
+- **Multi-provider AI streaming** — OpenAI, Anthropic, Ollama, Synthetic, llama.cpp, oMLX, Z.AI Coding Plan, and custom OpenAI-compatible endpoints
+- **Embeddings** — native Animist embedding providers, OpenAI-compatible remote endpoints, or in-process fastembed/ONNX models
 - **Character cards** — full CharacterCardV2 spec compatibility; import/export PNG and JSON
 - **AI character generation** — describe an idea, pick a model, get a complete character card
 - **Chat branching** — fork conversations at any message, navigate between branches
@@ -36,7 +37,8 @@ Built with **Tauri v2** (Rust backend) and **SvelteKit 2 + Svelte 5** (frontend)
 | Backend language   | Rust (2021 edition)            |
 | Database           | SQLite (rusqlite, bundled)     |
 | Migrations         | rusqlite-migration             |
-| AI client          | rig-core 0.37                  |
+| AI client          | Animist 0.6.0                  |
+| Local embeddings   | fastembed 4.9                  |
 | Tokenization       | tiktoken-rs 0.11               |
 | Async runtime      | tokio (multi-thread)           |
 | Error handling     | thiserror 2                    |
@@ -47,7 +49,7 @@ Built with **Tauri v2** (Rust backend) and **SvelteKit 2 + Svelte 5** (frontend)
 ### Prerequisites
 
 - [Bun](https://bun.sh/) ≥ 1
-- [Rust](https://rustup.rs/) stable toolchain
+- [Rust](https://rustup.rs/) ≥ 1.95
 - [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform
 
 ### Install dependencies
@@ -113,7 +115,7 @@ revelry/
 │   └── src/
 │       ├── commands/         # Tauri IPC command handlers
 │       ├── domain/           # Domain types (character, conversation, provider, etc.)
-│       ├── ai/               # AiService — LLM streaming via rig-core
+│       ├── ai/               # AiService — Animist inference + remote/local embeddings
 │       ├── service/          # PromptEngine, TokenCountService, regex, lorebook matching
 │       ├── db/               # DbWorker async actor + SQLite migrations
 │       └── secrets/          # KeyringStore — OS keychain for API keys
@@ -155,7 +157,8 @@ The full design specification v2.0 lives in `docs/`:
 - `11-feature-specifications.md` — feature specs
 - `12-data-model-and-storage.md` — data model and schema
 - `14-development-roadmap.md` — roadmap
-- `15-rig-provider-matrix.md` — provider support matrix
+- `15-rig-provider-matrix.md` — historical rig provider matrix (superseded by `animist-migration.md`)
+- `animist-migration.md` — current provider support and upgrade compatibility
 
 ## Status
 

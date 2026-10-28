@@ -20,6 +20,7 @@ import type {
   EmbeddingTestResult,
 } from "$lib/types";
 import { Channel } from "@tauri-apps/api/core";
+import { providerCanInfer } from "$lib/types";
 import { SvelteMap } from "svelte/reactivity";
 
 const VALID_STOP_REASONS = ["end", "cancelled", "length", "error"] as const;
@@ -281,7 +282,7 @@ class AppState {
   }
 
   get available_generation_providers(): Provider[] {
-    return this.providers.filter((p) => p.enabled && p.has_api_key);
+    return this.providers.filter(providerCanInfer);
   }
 
   get filtered_characters(): CharacterCard[] {
@@ -320,11 +321,11 @@ class AppState {
 
   generateCharacter(idea: string, providerId: string, modelName: string): void {
     const provider = this.providers.find(
-      (p) => p.id === providerId && p.enabled && p.has_api_key,
+      (p) => p.id === providerId && providerCanInfer(p),
     );
     if (!provider) {
       this.generation_error =
-        "No valid provider selected. Choose an enabled provider with an API key.";
+        "No valid provider selected. Choose an enabled, supported provider and configure its API key if required.";
       return;
     }
 

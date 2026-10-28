@@ -365,7 +365,7 @@ pub fn inject_lorebook_entries(
     preamble_before_char: &str,
     preamble_after_char: &str,
     entries: &[ActivatedEntry],
-    messages: &mut Vec<rig::completion::Message>,
+    messages: &mut Vec<crate::ai::PromptMessage>,
 ) -> (String, String) {
     let mut before_additions = Vec::new();
     let mut after_additions = Vec::new();
@@ -422,7 +422,7 @@ pub fn inject_lorebook_entries(
             messages.len() - depth as usize
         };
         // Insert as a system message
-        let msg = rig::completion::Message::system(&content);
+        let msg = crate::ai::PromptMessage::system(&content);
         messages.insert(insert_pos, msg);
     }
 
@@ -1132,7 +1132,7 @@ mod tests {
             activation_reason: None,
             similarity: None,
         };
-        let mut messages: Vec<rig::completion::Message> = vec![];
+        let mut messages: Vec<crate::ai::PromptMessage> = vec![];
 
         let (before, after) = inject_lorebook_entries(
             "System prompt",
@@ -1158,7 +1158,7 @@ mod tests {
             activation_reason: None,
             similarity: None,
         };
-        let mut messages: Vec<rig::completion::Message> = vec![];
+        let mut messages: Vec<crate::ai::PromptMessage> = vec![];
 
         let (before, after) = inject_lorebook_entries(
             "System prompt",
@@ -1195,8 +1195,8 @@ mod tests {
             similarity: None,
         };
         let mut messages = vec![
-            rig::completion::Message::user("First"),
-            rig::completion::Message::assistant("Second"),
+            crate::ai::PromptMessage::user("First"),
+            crate::ai::PromptMessage::assistant("Second"),
         ];
 
         let (before, after) =
@@ -1209,7 +1209,7 @@ mod tests {
         // After insertion, the system message is at position 1
         assert!(matches!(
             messages[1],
-            rig::completion::Message::System { .. }
+            crate::ai::PromptMessage::System { .. }
         ));
     }
 

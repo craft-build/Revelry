@@ -22,7 +22,7 @@
 				OS keychain unavailable
 			</p>
 			<p class="mt-0.5 text-sm text-(--color-muted)">
-				API keys cannot be stored. You can still configure Ollama (local) providers. To fix
+				API keys cannot be stored. Local Ollama, llama.cpp, and oMLX servers can still run without keys. To fix
 				this, ensure a keyring service is running (e.g., GNOME Keyring on Linux).
 			</p>
 		</div>

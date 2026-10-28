@@ -35,6 +35,21 @@ impl KeyringStore {
         Ok(password)
     }
 
+    /// Local servers may run unauthenticated, but use a saved key when present.
+    pub fn load_provider_key(
+        provider_id: &str,
+        provider_type: &crate::domain::provider::ProviderType,
+    ) -> Result<String> {
+        if matches!(provider_type, crate::domain::provider::ProviderType::Ollama) {
+            return Ok(String::new());
+        }
+        match Self::load_key(provider_id) {
+            Ok(key) => Ok(key),
+            Err(_) if !provider_type.requires_api_key() => Ok(String::new()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Deletes the API key from the OS keychain for the given provider ID.
     ///
     /// Returns an error if no entry exists. Deleting a non-existent entry

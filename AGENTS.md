@@ -11,7 +11,7 @@
 **What it is:** AI roleplay desktop application — a Tauri v2 app with a SvelteKit frontend and a Rust backend communicating via Tauri IPC.
 **Design spec:** v2.0 (documented in `docs/`). **Visual design:** v2 "Night fox" (see [Styling System](#styling-system)). `docs/` still describes an older Geist/Fraunces + teal look; `src/app.css` is the source of truth for visuals.
 
-The app is a single-page application (SSR disabled) built with SvelteKit 2 + Svelte 5 runes for the UI, and Rust (Tauri v2) for the backend. The Rust backend handles all data persistence (SQLite), API key management (OS keyring), LLM API calls (via rig-core), and file I/O. The frontend communicates with the backend exclusively through typed `invoke()` calls and `Channel` streams.
+The app is a single-page application (SSR disabled) built with SvelteKit 2 + Svelte 5 runes for the UI, and Rust (Tauri v2) for the backend. The Rust backend handles all data persistence (SQLite), API key management (OS keyring), LLM API calls (via Animist 0.6.0), and file I/O. The frontend communicates with the backend exclusively through typed `invoke()` calls and `Channel` streams.
 
 **Both layers must be considered when implementing features.** The frontend never directly accesses the database, filesystem, or LLM APIs — everything goes through Tauri commands. When adding a feature that involves data, AI, or system resources, you must implement both the Rust command and the frontend wiring.
 
@@ -35,17 +35,18 @@ The app is a single-page application (SSR disabled) built with SvelteKit 2 + Sve
 
 ### Backend
 
-| Layer          | Technology                     | Notes                                                       |
-| -------------- | ------------------------------ | ----------------------------------------------------------- |
-| Runtime        | Tauri v2                       | Desktop app framework — Rust backend, webview frontend      |
-| Language       | Rust                           | Edition 2021                                                |
-| Database       | SQLite via rusqlite            | Bundled, migrations via rusqlite_migration                  |
-| Keyring        | keyring v4 + keyring-core v1   | OS-native credential store (Keychain/GNOME Keyring/CredMan) |
-| AI             | rig 0.44                       | Unified LLM client (OpenAI, Anthropic, Ollama, etc.)        |
-| Async runtime  | tokio (multi-thread)           | All DB operations via async `DbWorker` actor                |
-| Tokenization   | tiktoken-rs 0.11               | Accurate token counting for prompt budgeting                |
-| Error handling | thiserror 2                    | Typed `AppError` enum, serialized to frontend               |
-| Cancellation   | tokio-util (CancellationToken) | Stream cancellation for chat + generation                   |
+| Layer            | Technology                     | Notes                                                       |
+| ---------------- | ------------------------------ | ----------------------------------------------------------- |
+| Runtime          | Tauri v2                       | Desktop app framework — Rust backend, webview frontend      |
+| Language         | Rust                           | Edition 2021                                                |
+| Database         | SQLite via rusqlite            | Bundled, migrations via rusqlite_migration                  |
+| Keyring          | keyring v4 + keyring-core v1   | OS-native credential store (Keychain/GNOME Keyring/CredMan) |
+| AI               | Animist 0.6.0                  | Inference + remote embedding protocols; Rust ≥ 1.95         |
+| Local embeddings | fastembed 4.9                  | Direct in-process ONNX inference on blocking workers        |
+| Async runtime    | tokio (multi-thread)           | All DB operations via async `DbWorker` actor                |
+| Tokenization     | tiktoken-rs 0.11               | Accurate token counting for prompt budgeting                |
+| Error handling   | thiserror 2                    | Typed `AppError` enum, serialized to frontend               |
+| Cancellation     | tokio-util (CancellationToken) | Stream cancellation for chat + generation                   |
 
 ---
 
@@ -146,7 +147,8 @@ src-tauri/src/
 │   ├── mod.rs              # AiService facade + re-exports
 │   ├── chat.rs             # stream_chat (+ PostStreamHook for post-stream maintenance)
 │   ├── generate.rs         # stream_generate_character
-│   ├── providers.rs        # rig-core client construction per ProviderType
+│   ├── providers.rs        # Animist clients, prompt conversion, shared streaming
+│   ├── message.rs          # Application-owned PromptMessage (user/assistant/system)
 │   ├── model_list.rs       # Remote model listing / detection
 │   ├── embeddings.rs       # EmbeddingRuntime — remote/local embedders, index maintenance
 │   ├── summary.rs          # Rolling story-summary generation (memory layer)
@@ -469,7 +471,7 @@ Self-hosted woff2 in `static/fonts/`, declared with `@font-face` at the top of `
 | `active_persona`                 | `UserPersona \| undefined`   | Persona from active conversation (falls back to `default_persona`) |
 | `default_persona`                | `UserPersona \| undefined`   | First persona with `is_default: true`                              |
 | `filtered_characters`            | `CharacterCard[]`            | Characters filtered by search query                                |
-| `available_generation_providers` | `Provider[]`                 | Providers that are enabled AND have an API key                     |
+| `available_generation_providers` | `Provider[]`                 | Enabled, supported inference providers with a key when required    |
 
 #### Actions
 
@@ -515,14 +517,14 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 
 ### Union/enum types
 
-| Type                 | Values                                                           |
-| -------------------- | ---------------------------------------------------------------- |
-| `MessageRole`        | `'user' \| 'assistant' \| 'system'`                              |
-| `LorebookPosition`   | `'before_char' \| 'after_char' \| 'at_depth'`                    |
-| `LorebookActivation` | `'always' \| 'character_only' \| 'user_only'`                    |
-| `ProviderType`       | `'openai' \| 'anthropic' \| 'ollama' \| ...` (15 provider types) |
-| `PrimaryView`        | `'chat' \| 'characters' \| 'settings'`                           |
-| `CharactersTab`      | `'characters' \| 'personas'`                                     |
+| Type                 | Values                                                                    |
+| -------------------- | ------------------------------------------------------------------------- |
+| `MessageRole`        | `'user' \| 'assistant' \| 'system'`                                       |
+| `LorebookPosition`   | `'before_char' \| 'after_char' \| 'at_depth'`                             |
+| `LorebookActivation` | `'always' \| 'character_only' \| 'user_only'`                             |
+| `ProviderType`       | Animist provider types + custom OpenAI-compatible + readable legacy types |
+| `PrimaryView`        | `'chat' \| 'characters' \| 'settings'`                                    |
+| `CharactersTab`      | `'characters' \| 'personas'`                                              |
 
 ---
 
@@ -551,7 +553,7 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 - Provider management (CRUD, API key storage in OS keyring)
 - Generation presets (CRUD)
 - Character import/export (PNG, JSON)
-- Chat streaming via all 15 LLM provider types
+- Chat streaming via Animist providers (OpenAI, Anthropic, Ollama, Synthetic, llama.cpp, oMLX, Z.AI Coding Plan) and custom OpenAI-compatible endpoints; legacy types remain readable but unsupported for inference
 - Chat regeneration, edit-and-resend, branch forking, branch navigation
 - Message search (FTS5), conversation search
 - Regex scripts (CRUD, test/validate, live application to AI output)
@@ -614,3 +616,5 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 17. **DbWorker is async.** Never call `rusqlite` directly from a Tauri command. Send `DbCommand` variants through the `db.send()` channel and await the oneshot reply. See any command file for the pattern.
 
 18. **Keyring operations are synchronous.** Always wrap `KeyringStore` calls in `tokio::task::spawn_blocking()` to avoid blocking the Tauri async runtime.
+
+19. **Animist prompt and provider boundaries.** See `docs/animist-migration.md` for provider support and upgrade behavior. Prompt assembly uses app-owned `PromptMessage` values mapped directly to Animist 0.6.0 user/assistant/system roles, preserving history positions and the separate preamble. Only Anthropic explicitly uses `SystemMessagePolicy::MoveToPreamble` because its API cannot represent at-depth instructions; compatible providers preserve system roles and positions on the wire. Use `stream_completion` for inference so bounded events are drained concurrently, including partial text on errors. Local ONNX models use fastembed directly; generic remote embeddings use Animist's OpenAI embedding protocol.

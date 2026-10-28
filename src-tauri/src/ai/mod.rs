@@ -3,15 +3,19 @@
 mod chat;
 pub(crate) mod embeddings;
 mod generate;
+mod message;
 mod model_list;
 mod providers;
 pub(crate) mod summary;
+#[cfg(test)]
+mod test_http;
 mod types;
 mod util;
 
 use crate::domain::provider::ProviderConfig;
 
 pub use chat::PostStreamHook;
+pub use message::PromptMessage;
 pub use types::{
     BudgetInfo, GenerateCharacterChunk, GeneratedCharacterData, GenerationParams, MemoryInfo,
     MessagePersistence, StreamChunk,

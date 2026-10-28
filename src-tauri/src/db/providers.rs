@@ -201,4 +201,27 @@ mod tests {
         assert_eq!(params.temperature, Some(0.7));
         assert_eq!(params.max_tokens, Some(4096));
     }
+
+    #[test]
+    fn legacy_and_animist_providers_coexist_without_rewriting_saved_records() {
+        let conn = setup_test_db();
+        for kind in [
+            ProviderType::Gemini,
+            ProviderType::Cohere,
+            ProviderType::AzureOpenAI,
+            ProviderType::Synthetic,
+            ProviderType::LlamaCpp,
+            ProviderType::Omlx,
+            ProviderType::ZaiCodingPlan,
+        ] {
+            let provider = ProviderConfig::new("Saved".into(), kind.clone());
+            insert_provider(&conn, &provider).unwrap();
+            let loaded = load_provider(&conn, &provider.id).unwrap().unwrap();
+            assert_eq!(loaded.provider_type, kind);
+            assert_eq!(loaded.base_url, provider.base_url);
+        }
+        assert_eq!(load_providers(&conn).unwrap().len(), 7);
+        assert!(!ProviderType::Gemini.supports_inference());
+        assert!(ProviderType::Synthetic.supports_inference());
+    }
 }

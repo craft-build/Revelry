@@ -2,6 +2,7 @@
 	import { Popover } from 'bits-ui';
 	import { Check, Sparkles, Settings } from '@lucide/svelte';
 	import { app } from '$lib/stores/app.svelte';
+	import { providerCanInfer } from '$lib/types';
 	import { cn } from '$lib/utils';
 
 	let open = $state(false);
@@ -20,7 +21,7 @@
 			: active_provider?.model_name ?? 'No model',
 	);
 
-	let enabled_providers = $derived(app.providers.filter((p) => p.enabled));
+	let enabled_providers = $derived(app.providers.filter(providerCanInfer));
 
 	// "Switch provider" on an error bubble asks the selector to open itself
 	$effect(() => {

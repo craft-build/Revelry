@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Supported AI provider types.
-/// Each variant maps to a rig-core provider client.
+/// Legacy variants remain deserializable so upgrades never strand saved data.
 /// Note: We use explicit rename attributes instead of rename_all = "snake_case"
 /// because serde's snake_case conversion splits "OpenAI" into "open_a_i"
 /// instead of the expected "openai".
@@ -39,13 +39,55 @@ pub enum ProviderType {
     HuggingFace,
     #[serde(rename = "custom_openai_compatible")]
     CustomOpenAICompatible,
+    #[serde(rename = "synthetic")]
+    Synthetic,
+    #[serde(rename = "llama_cpp")]
+    LlamaCpp,
+    #[serde(rename = "omlx")]
+    Omlx,
+    #[serde(rename = "zai_coding_plan")]
+    ZaiCodingPlan,
 }
 
 impl ProviderType {
+    pub fn supports_inference(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenAI
+                | Self::Anthropic
+                | Self::Ollama
+                | Self::CustomOpenAICompatible
+                | Self::Synthetic
+                | Self::LlamaCpp
+                | Self::Omlx
+                | Self::ZaiCodingPlan
+        )
+    }
+
+    /// Includes legacy OpenAI-shaped endpoints retained for embedding compatibility.
+    pub fn supports_embeddings(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenAI
+                | Self::CustomOpenAICompatible
+                | Self::Ollama
+                | Self::Synthetic
+                | Self::LlamaCpp
+                | Self::Omlx
+                | Self::Groq
+                | Self::Together
+                | Self::Xai
+                | Self::Perplexity
+                | Self::HuggingFace
+                | Self::DeepSeek
+                | Self::OpenRouter
+        )
+    }
+
     /// Returns true for providers that require an API key (cloud providers and custom).
-    /// Returns false for Ollama (local provider).
+    /// Local servers (Ollama, llama.cpp, oMLX) do not require a key.
     pub fn requires_api_key(&self) -> bool {
-        !matches!(self, ProviderType::Ollama)
+        !matches!(self, Self::Ollama | Self::LlamaCpp | Self::Omlx)
     }
 
     /// Returns the default base URL for this provider type.
@@ -66,6 +108,10 @@ impl ProviderType {
             ProviderType::AzureOpenAI => None,
             ProviderType::HuggingFace => Some("https://api-inference.huggingface.co"),
             ProviderType::CustomOpenAICompatible => None,
+            ProviderType::Synthetic => Some("https://api.synthetic.new/openai/v1"),
+            ProviderType::LlamaCpp => Some("http://localhost:9931/v1"),
+            ProviderType::Omlx => Some("http://localhost:8000/v1"),
+            ProviderType::ZaiCodingPlan => Some("https://api.z.ai/api/coding/paas/v4"),
         }
     }
 
@@ -87,6 +133,9 @@ impl ProviderType {
             ProviderType::AzureOpenAI => "gpt-4o-mini",
             ProviderType::HuggingFace => "meta-llama/Llama-3.1-8B-Instruct",
             ProviderType::CustomOpenAICompatible => "default",
+            ProviderType::Synthetic => "hf:deepseek-ai/DeepSeek-V3.1",
+            ProviderType::LlamaCpp | ProviderType::Omlx => "default",
+            ProviderType::ZaiCodingPlan => "glm-4.7",
         }
     }
 }
@@ -214,6 +263,10 @@ mod tests {
             ProviderType::AzureOpenAI,
             ProviderType::HuggingFace,
             ProviderType::CustomOpenAICompatible,
+            ProviderType::Synthetic,
+            ProviderType::LlamaCpp,
+            ProviderType::Omlx,
+            ProviderType::ZaiCodingPlan,
         ];
         for variant in &variants {
             let json = serde_json::to_string(variant).expect("serialize failed");
@@ -232,6 +285,9 @@ mod tests {
         assert!(ProviderType::OpenAI.requires_api_key());
         assert!(ProviderType::Anthropic.requires_api_key());
         assert!(ProviderType::CustomOpenAICompatible.requires_api_key());
+        assert!(!ProviderType::LlamaCpp.requires_api_key());
+        assert!(!ProviderType::Omlx.requires_api_key());
+        assert!(ProviderType::Synthetic.requires_api_key());
         assert!(
             !ProviderType::Ollama.requires_api_key(),
             "Ollama should NOT require API key"

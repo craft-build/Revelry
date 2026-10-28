@@ -160,10 +160,13 @@ pub async fn list_provider_models(
 ) -> Result<Vec<ProviderModelEntry>, String> {
     // Resolve the API key: prefer an explicitly passed key (create mode),
     // otherwise load from the keyring (edit mode). Ollama needs no key.
+    if !provider_type.supports_inference() {
+        return Err("Model detection is unavailable for this legacy provider. Add an Animist provider or a custom OpenAI-compatible endpoint.".into());
+    }
     let key = if provider_type == ProviderType::Ollama {
         String::new()
     } else if let Some(k) = api_key {
-        if k.trim().is_empty() {
+        if k.trim().is_empty() && provider_type.requires_api_key() {
             return Err(
                 "An API key is required to detect models. Add a key and try again.".to_string(),
             );
@@ -171,15 +174,20 @@ pub async fn list_provider_models(
         k
     } else if let Some(pid) = provider_id {
         let pid_clone = pid.clone();
-        tokio::task::spawn_blocking(move || crate::secrets::KeyringStore::load_key(&pid_clone))
-            .await
-            .map_err(|e| format!("Keyring task failed: {}", e))?
-            .map_err(|e| {
-                format!(
-                    "No API key found for this provider. Add a key and try again. ({})",
-                    e
-                )
-            })?
+        let kind = provider_type.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::secrets::KeyringStore::load_provider_key(&pid_clone, &kind)
+        })
+        .await
+        .map_err(|e| format!("Keyring task failed: {}", e))?
+        .map_err(|e| {
+            format!(
+                "No API key found for this provider. Add a key and try again. ({})",
+                e
+            )
+        })?
+    } else if !provider_type.requires_api_key() {
+        String::new()
     } else {
         return Err(
             "An API key is required to detect models. Add a key and try again.".to_string(),

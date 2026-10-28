@@ -47,13 +47,17 @@ pub async fn generate_character(
     };
 
     // 3. Load the API key
+    if !provider.provider_type.supports_inference() {
+        let _ = channel.send(GenerateCharacterChunk::Error {
+            error: "This legacy provider no longer supports inference. Select an Animist provider or configure a custom OpenAI-compatible endpoint in Settings.".into(),
+            error_type: "provider_error".into(),
+        });
+        return Ok(());
+    }
     let provider_id_for_key = provider.id.clone();
     let provider_type = provider.provider_type.clone();
     let api_key_result = tokio::task::spawn_blocking(move || {
-        if !provider_type.requires_api_key() {
-            return Ok(String::new());
-        }
-        crate::secrets::KeyringStore::load_key(&provider_id_for_key)
+        crate::secrets::KeyringStore::load_provider_key(&provider_id_for_key, &provider_type)
     })
     .await
     .map_err(|e| AppError::keyring(format!("Keyring task failed: {}", e)))?;
