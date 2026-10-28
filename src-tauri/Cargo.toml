@@ -23,19 +23,18 @@ tauri-plugin-http = "2"
 tauri-plugin-store = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.40", features = ["bundled"] }
-rusqlite_migration = "2.6"
-jiff = { version = "0.2", features = ["serde"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9"
+jiff = { version = "1.1", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
-dirs = "=7"
+dirs = "7"
 anyhow = "1"
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros"] }
 tracing = "0.1"
-keyring = "4.1"
-keyring-core = "1.0"
-animist = "=0.6.0"
-fastembed = "4.9.1"
+keyring = "4.2"
+keyring-core = "1"
+animist = "0.10"
 tokio-util = { version = "0.7", features = ["rt"] }
 tiktoken-rs = "0.12"
 png = "0.18"
