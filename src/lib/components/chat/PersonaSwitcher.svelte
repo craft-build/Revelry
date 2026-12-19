@@ -37,7 +37,7 @@
 			Active persona
 		</div>
 
-		<ul class="flex flex-col gap-0.5">
+		<ul class="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
 			{#each app.personas as persona (persona.id)}
 				{@const active = persona.id === app.active_persona?.id}
 				<li>
