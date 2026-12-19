@@ -11,7 +11,7 @@
 **What it is:** AI roleplay desktop application — a Tauri v2 app with a SvelteKit frontend and a Rust backend communicating via Tauri IPC.
 **Design spec:** v2.0 (documented in `docs/`). **Visual design:** v2 "Night fox" (see [Styling System](#styling-system)). `docs/` still describes an older Geist/Fraunces + teal look; `src/app.css` is the source of truth for visuals.
 
-The app is a single-page application (SSR disabled) built with SvelteKit 2 + Svelte 5 runes for the UI, and Rust (Tauri v2) for the backend. The Rust backend handles all data persistence (SQLite), API key management (OS keyring), LLM API calls (via Animist 0.6.0), and file I/O. The frontend communicates with the backend exclusively through typed `invoke()` calls and `Channel` streams.
+The app is a single-page application (SSR disabled) built with SvelteKit 2 + Svelte 5 runes for the UI, and Rust (Tauri v2) for the backend. The Rust backend handles all data persistence (SQLite), API key management (OS keyring), LLM API calls (via Animist 0.10), and file I/O. The frontend communicates with the backend exclusively through typed `invoke()` calls and `Channel` streams.
 
 **Both layers must be considered when implementing features.** The frontend never directly accesses the database, filesystem, or LLM APIs — everything goes through Tauri commands. When adding a feature that involves data, AI, or system resources, you must implement both the Rust command and the frontend wiring.
 
@@ -35,18 +35,18 @@ The app is a single-page application (SSR disabled) built with SvelteKit 2 + Sve
 
 ### Backend
 
-| Layer            | Technology                     | Notes                                                       |
-| ---------------- | ------------------------------ | ----------------------------------------------------------- |
-| Runtime          | Tauri v2                       | Desktop app framework — Rust backend, webview frontend      |
-| Language         | Rust                           | Edition 2021                                                |
-| Database         | SQLite via rusqlite            | Bundled, migrations via rusqlite_migration                  |
-| Keyring          | keyring v4 + keyring-core v1   | OS-native credential store (Keychain/GNOME Keyring/CredMan) |
-| AI               | Animist 0.6.0                  | Inference + remote embedding protocols; Rust ≥ 1.95         |
-| Local embeddings | fastembed 4.9                  | Direct in-process ONNX inference on blocking workers        |
-| Async runtime    | tokio (multi-thread)           | All DB operations via async `DbWorker` actor                |
-| Tokenization     | tiktoken-rs 0.11               | Accurate token counting for prompt budgeting                |
-| Error handling   | thiserror 2                    | Typed `AppError` enum, serialized to frontend               |
-| Cancellation     | tokio-util (CancellationToken) | Stream cancellation for chat + generation                   |
+| Layer            | Technology                     | Notes                                                                  |
+| ---------------- | ------------------------------ | ---------------------------------------------------------------------- |
+| Runtime          | Tauri v2                       | Desktop app framework — Rust backend, webview frontend                 |
+| Language         | Rust                           | Edition 2021                                                           |
+| Database         | SQLite via rusqlite            | Bundled, migrations via rusqlite_migration                             |
+| Keyring          | keyring v4 + keyring-core v1   | OS-native credential store (Keychain/GNOME Keyring/CredMan)            |
+| AI               | Animist 0.10                   | Inference + remote embedding protocols + local tract ONNX; Rust ≥ 1.95 |
+| Local embeddings | Animist tract (`tract-metal`)  | Pinned ONNX models (bge-small / MiniLM) downloaded on first use        |
+| Async runtime    | tokio (multi-thread)           | All DB operations via async `DbWorker` actor                           |
+| Tokenization     | tiktoken-rs 0.11               | Accurate token counting for prompt budgeting                           |
+| Error handling   | thiserror 2                    | Typed `AppError` enum, serialized to frontend                          |
+| Cancellation     | tokio-util (CancellationToken) | Stream cancellation for chat + generation                              |
 
 ---
 
@@ -567,7 +567,7 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 
 - Markdown rendering (marked + DOMPurify) with Shiki code highlighting and selectable code theme
 - Light / dark / system theme
-- Embeddings (opt-in): remote provider sources (incl. OpenAI-compatible endpoints) or local fastembed models, with Settings management, connection test, and background index rebuilds
+- Embeddings (opt-in): remote provider sources (incl. OpenAI-compatible endpoints) or local pinned ONNX models on Animist's tract backend, with Settings management, connection test, and background index rebuilds
 - Semantic / hybrid lorebook activation with per-entry thresholds and semantic test preview
 - Story memory: rolling conversation summaries (works without embeddings) + semantic recall of out-of-window messages
 - Hybrid conversation search (FTS5 + optional semantic toggle in the sidebar)
@@ -617,4 +617,4 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 
 18. **Keyring operations are synchronous.** Always wrap `KeyringStore` calls in `tokio::task::spawn_blocking()` to avoid blocking the Tauri async runtime.
 
-19. **Animist prompt and provider boundaries.** See `docs/animist-migration.md` for provider support and upgrade behavior. Prompt assembly uses app-owned `PromptMessage` values mapped directly to Animist 0.6.0 user/assistant/system roles, preserving history positions and the separate preamble. Only Anthropic explicitly uses `SystemMessagePolicy::MoveToPreamble` because its API cannot represent at-depth instructions; compatible providers preserve system roles and positions on the wire. Use `stream_completion` for inference so bounded events are drained concurrently, including partial text on errors. Local ONNX models use fastembed directly; generic remote embeddings use Animist's OpenAI embedding protocol.
+19. **Animist prompt and provider boundaries.** See `docs/animist-migration.md` for provider support and upgrade behavior. Prompt assembly uses app-owned `PromptMessage` values mapped directly to Animist 0.10 user/assistant/system roles, preserving history positions and the separate preamble. Only Anthropic explicitly uses `SystemMessagePolicy::MoveToPreamble` because its API cannot represent at-depth instructions; compatible providers preserve system roles and positions on the wire. Use `stream_completion` for inference so bounded events are drained concurrently, including partial text on errors. Local ONNX models run on Animist's tract backend (`ai/embeddings/local.rs` holds the pinned registry); generic remote embeddings use Animist's OpenAI embedding protocol.

@@ -1,6 +1,7 @@
 use tauri::State;
 use tokio::sync::oneshot;
 
+use crate::ai::dream;
 use crate::ai::embeddings::{self, db_call, EmbeddingRuntime, EMBEDDING_CONFIG_KEY};
 use crate::db::{DbCommand, DbWorker};
 use crate::domain::embedding::{
@@ -77,9 +78,7 @@ pub async fn set_embedding_config(
 
     if let EmbeddingConfig::Local { model } = &config {
         // Reject unknown local model keys up front.
-        embeddings::local_model_choices()
-            .iter()
-            .find(|(key, _)| key == model)
+        embeddings::local_model_from_key(model)
             .ok_or_else(|| format!("Unknown local embedding model: {model}"))?;
     }
 
@@ -210,21 +209,73 @@ pub async fn set_conversation_memory_enabled(
 
 /// Sets or clears a character's cross-conversation memory cutoff.
 /// `forgotten: Some(true)` records "now" — the character recalls nothing
-/// from before this moment; `Some(false)`/`None` restores full recall.
+/// from before this moment (and the consolidated memory note is emptied);
+/// `Some(false)`/`None` restores full recall.
 #[tauri::command]
 pub async fn set_character_memory_forgotten(
     db: State<'_, DbWorker>,
     character_id: String,
     forgotten: Option<bool>,
 ) -> Result<(), String> {
-    let key = embeddings::memory_forgotten_key(&character_id);
-    match forgotten.unwrap_or(false) {
-        true => {
-            let now = jiff::Timestamp::now().to_string();
-            embeddings::write_app_setting(&db.sender(), &key, &now).await
-        }
-        false => embeddings::write_app_setting(&db.sender(), &key, "").await,
+    dream::apply_memory_forgotten(&db.sender(), &character_id, forgotten.unwrap_or(false)).await
+}
+
+/// A character's consolidated long-term memory note ("" = none).
+#[tauri::command]
+pub async fn get_character_memory(
+    db: State<'_, DbWorker>,
+    character_id: String,
+) -> Result<String, String> {
+    Ok(embeddings::read_app_setting(
+        &db.sender(),
+        &embeddings::character_memory_key(&character_id),
+    )
+    .await?
+    .unwrap_or_default())
+}
+
+/// Edits a character's memory note; empty clears it.
+#[tauri::command]
+pub async fn set_character_memory(
+    db: State<'_, DbWorker>,
+    character_id: String,
+    content: String,
+) -> Result<(), String> {
+    embeddings::write_app_setting(
+        &db.sender(),
+        &embeddings::character_memory_key(&character_id),
+        content.trim(),
+    )
+    .await
+}
+
+/// Manual "Reflect now": regenerates the memory note from the character's
+/// conversation summaries (one conversation is enough). Uses the provider
+/// pinned by the most recent conversation with the character. Errors surface.
+#[tauri::command]
+pub async fn dream_character_memory(
+    db: State<'_, DbWorker>,
+    character_id: String,
+) -> Result<String, String> {
+    let sender = db.sender();
+    let (provider, model_name) = dream::resolve_character_provider(&sender, &character_id)
+        .await?
+        .ok_or_else(|| {
+            "No conversation with this character pins a provider and model yet".to_string()
+        })?;
+    if !provider.enabled {
+        return Err("The provider used by this character's chats is disabled".to_string());
     }
+    let api_key = if provider.provider_type.requires_api_key() {
+        let provider_id = provider.id.clone();
+        tokio::task::spawn_blocking(move || crate::secrets::KeyringStore::load_key(&provider_id))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Could not read the provider's API key: {e}"))?
+    } else {
+        String::new()
+    };
+    dream::run_character_dream(&sender, &provider, &model_name, &api_key, &character_id).await
 }
 
 /// Returns one conversation's cross-conversation memory participation

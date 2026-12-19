@@ -13,6 +13,9 @@ use std::collections::HashMap;
 /// Fraction of the context window reserved for the rolling story summary
 /// (memory layer). Only spent once history actually starts truncating.
 const SUMMARY_BUDGET_FRACTION: f64 = 0.10;
+/// Fraction of the context window reserved for the character's consolidated
+/// long-term memory note (injected from the first turn, like echoes).
+const CHARACTER_MEMORY_BUDGET_FRACTION: f64 = 0.08;
 /// Fraction of the context window reserved for semantic recall of
 /// out-of-window messages.
 const RECALL_BUDGET_FRACTION: f64 = 0.12;
@@ -48,11 +51,25 @@ pub struct MemoryInput {
     /// character, newest-context builder-verified (empty when the
     /// cross-conversation toggle is off or embeddings are unavailable).
     pub external_memories: Vec<ExternalMemory>,
+    /// The character's consolidated long-term memory note ("dream"). Empty
+    /// = none yet, or this conversation opted out with "start fresh".
+    pub character_memory: String,
 }
 
 impl MemoryInput {
     fn has_recall_inputs(&self) -> bool {
         self.query_vector.is_some() && !self.message_vectors.is_empty()
+    }
+
+    /// Whether the second (memory-aware) assembly pass has anything to add.
+    fn contributes(&self, truncated_messages: usize) -> bool {
+        (truncated_messages > 0
+            || !self.external_memories.is_empty()
+            || !self.character_memory.is_empty())
+            && (!self.summary.is_empty()
+                || self.has_recall_inputs()
+                || !self.external_memories.is_empty()
+                || !self.character_memory.is_empty())
     }
 }
 
@@ -62,6 +79,7 @@ pub struct MemoryResult {
     pub summary_injected: bool,
     pub recalled: Vec<RecalledMemory>,
     pub external_count: usize,
+    pub character_memory_injected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -139,16 +157,12 @@ impl PromptEngine {
         );
 
         // Memory summary/recall only matters once history outgrows the
-        // window — but cross-conversation echoes apply from the very first
-        // turn of a new conversation, before any local history exists to
-        // truncate. The final clause skips the re-assembly pass when the
-        // memory input has nothing to contribute at all.
+        // window — but cross-conversation echoes and the character's memory
+        // note apply from the very first turn of a new conversation, before
+        // any local history exists to truncate. The final clause skips the
+        // re-assembly pass when the memory input has nothing to contribute.
         if let Some(mem) = memory {
-            if (assembled.truncated_messages > 0 || !mem.external_memories.is_empty())
-                && (!mem.summary.is_empty()
-                    || mem.has_recall_inputs()
-                    || !mem.external_memories.is_empty())
-            {
+            if mem.contributes(assembled.truncated_messages) {
                 assembled = Self::assemble_inner(
                     character,
                     persona,
@@ -222,6 +236,20 @@ impl PromptEngine {
                 if !capped.is_empty() {
                     tokens_used += token_service.count_tokens(&capped);
                     summary_block = Some(capped);
+                }
+            }
+        }
+
+        // ── Layer 3a: Memory layer — the character's long-term note ──
+        let character_memory_budget = (budget as f64 * CHARACTER_MEMORY_BUDGET_FRACTION) as usize;
+        let mut character_memory_block: Option<String> = None;
+        if let Some(mem) = memory {
+            let note = mem.character_memory.trim();
+            if !note.is_empty() {
+                let capped = truncate_to_token_budget(note, character_memory_budget, token_service);
+                if !capped.is_empty() {
+                    tokens_used += token_service.count_tokens(&capped);
+                    character_memory_block = Some(capped);
                 }
             }
         }
@@ -340,6 +368,7 @@ impl PromptEngine {
             summary_injected,
             recalled: recalled_memories.clone(),
             external_count: external_selected.len(),
+            character_memory_injected: character_memory_block.is_some(),
         };
 
         // Build chat history from truncated messages, then inject lorebook entries
@@ -382,6 +411,12 @@ impl PromptEngine {
         }
         if let Some(summary) = summary_block {
             preamble_parts.push(format!("[Summary of the story so far]\n{summary}"));
+        }
+        if let Some(note) = character_memory_block {
+            preamble_parts.push(format!(
+                "[What {} remembers from earlier conversations]\n{note}",
+                character.name
+            ));
         }
         if !recalled_memories.is_empty() {
             let lines: Vec<String> = recalled_memories
@@ -1073,6 +1108,7 @@ mod tests {
             query_vector: None,
             message_vectors: HashMap::new(),
             external_memories: Vec::new(),
+            character_memory: String::new(),
         }
     }
 
@@ -1189,6 +1225,7 @@ mod tests {
             query_vector: Some(query),
             message_vectors,
             external_memories: Vec::new(),
+            character_memory: String::new(),
         };
 
         let token_svc = token_service();
@@ -1252,6 +1289,7 @@ mod tests {
             query_vector: Some(vec![1.0, 0.0]),
             message_vectors,
             external_memories: Vec::new(),
+            character_memory: String::new(),
         };
 
         let token_svc = token_service();
@@ -1311,6 +1349,7 @@ mod tests {
                 is_user: true,
                 content: "In an older story, we forged an alliance with the dragon.".to_string(),
             }],
+            character_memory: String::new(),
         };
 
         let token_svc = token_service();
@@ -1359,6 +1398,7 @@ mod tests {
                 is_user: false,
                 content: "Old echo.".to_string(),
             }],
+            character_memory: String::new(),
         };
 
         let prompt = PromptEngine::assemble_with_budget(
@@ -1382,5 +1422,132 @@ mod tests {
             prompt.preamble.contains("Old echo."),
             "echo content present in preamble"
         );
+    }
+
+    // ── Character memory note ("dream") ──
+
+    fn memory_with_note(note: &str) -> MemoryInput {
+        MemoryInput {
+            character_memory: note.to_string(),
+            ..memory_with_summary("")
+        }
+    }
+
+    #[test]
+    fn test_character_memory_injected_from_first_turn_after_summary() {
+        // Fresh conversation, no truncation: the note still injects, and it
+        // sits after the summary block when both exist.
+        let character = make_test_character();
+        let messages: Vec<DomainMessage> = (0..60)
+            .map(|i| {
+                make_test_message(
+                    if i % 2 == 0 {
+                        MessageRole::User
+                    } else {
+                        MessageRole::Assistant
+                    },
+                    &format!("Message number {i} with plenty of words to consume tokens quickly"),
+                )
+            })
+            .collect();
+        let token_svc = token_service();
+        let memory = MemoryInput {
+            character_memory: "The user promised to return the borrowed lantern before winter."
+                .to_string(),
+            ..memory_with_summary("The hero met the dragon.")
+        };
+
+        let prompt = PromptEngine::assemble_with_budget(
+            &character,
+            None,
+            &messages,
+            &[],
+            &HashMap::new(),
+            &token_svc,
+            600,
+            None,
+            Some(&memory),
+        );
+        assert!(prompt.truncated_messages > 0);
+        assert!(prompt.memory.summary_injected);
+        assert!(prompt.memory.character_memory_injected);
+        let header = "[What Test Character remembers from earlier conversations]";
+        assert!(prompt.preamble.contains(header), "named header present");
+        assert!(prompt.preamble.contains("return the borrowed lantern"));
+        let summary_at = prompt.preamble.find("Summary of the story so far").unwrap();
+        let note_at = prompt.preamble.find(header).unwrap();
+        assert!(summary_at < note_at, "note renders after the summary");
+
+        // Fresh conversation, nothing to truncate: still injected.
+        let prompt = PromptEngine::assemble_with_budget(
+            &character,
+            None,
+            &[make_test_message(MessageRole::User, "Hello!")],
+            &[],
+            &HashMap::new(),
+            &token_svc,
+            8192,
+            None,
+            Some(&memory_with_note("They once shared a stolen pie.")),
+        );
+        assert_eq!(prompt.truncated_messages, 0);
+        assert!(prompt.memory.character_memory_injected);
+        assert!(prompt.preamble.contains("stolen pie"));
+    }
+
+    #[test]
+    fn test_character_memory_absent_when_empty() {
+        let character = make_test_character();
+        let prompt = PromptEngine::assemble_with_budget(
+            &character,
+            None,
+            &[make_test_message(MessageRole::User, "Hello!")],
+            &[],
+            &HashMap::new(),
+            &token_service(),
+            8192,
+            None,
+            Some(&memory_with_note("   ")),
+        );
+        assert!(!prompt.memory.character_memory_injected);
+        assert!(!prompt
+            .preamble
+            .contains("remembers from earlier conversations"));
+    }
+
+    #[test]
+    fn test_character_memory_capped_at_eight_percent_of_budget() {
+        let character = make_test_character();
+        let note = "They once shared a stolen pie. ".repeat(400);
+        let token_svc = token_service();
+        let window = 8192;
+
+        let prompt = PromptEngine::assemble_with_budget(
+            &character,
+            None,
+            &[make_test_message(MessageRole::User, "Hello!")],
+            &[],
+            &HashMap::new(),
+            &token_svc,
+            window,
+            None,
+            Some(&memory_with_note(&note)),
+        );
+        assert!(prompt.memory.character_memory_injected);
+        let header = "[What Test Character remembers from earlier conversations]\n";
+        let start = prompt.preamble.find(header).unwrap() + header.len();
+        // The post-history instruction follows the memory parts.
+        let end = prompt.preamble[start..]
+            .find("\n\nInstructions:")
+            .map(|offset| start + offset)
+            .unwrap_or(prompt.preamble.len());
+        let injected = &prompt.preamble[start..end];
+        let injected_tokens = token_svc.count_tokens(injected);
+        let cap = (window as f64 * 0.08) as usize;
+        assert!(
+            injected_tokens <= cap,
+            "note is {injected_tokens} tokens, cap is {cap}"
+        );
+        assert!(injected_tokens > cap / 2, "cap should actually bind");
     }
 }

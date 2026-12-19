@@ -1,6 +1,7 @@
 //! AI service: streaming chat, character generation, embeddings, model listing.
 
 mod chat;
+pub(crate) mod dream;
 pub(crate) mod embeddings;
 mod generate;
 mod message;

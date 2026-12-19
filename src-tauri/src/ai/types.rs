@@ -47,6 +47,8 @@ pub struct MemoryInfo {
     pub summary_included: bool,
     pub recalled_count: usize,
     pub external_count: usize,
+    /// The character's consolidated long-term memory note was injected.
+    pub character_memory_included: bool,
 }
 
 /// A chunk of data from a streaming AI response.

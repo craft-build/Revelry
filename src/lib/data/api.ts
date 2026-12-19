@@ -566,6 +566,26 @@ export async function listCharacterMemoryForgotten(): Promise<
   return invoke<CharacterMemoryForgotten[]>("list_character_memory_forgotten");
 }
 
+/** A character's consolidated long-term memory note ("" = none). */
+export async function getCharacterMemory(characterId: string): Promise<string> {
+  return invoke<string>("get_character_memory", { characterId });
+}
+
+/** Edits a character's memory note; empty clears it. */
+export async function setCharacterMemory(
+  characterId: string,
+  content: string,
+): Promise<void> {
+  return invoke<void>("set_character_memory", { characterId, content });
+}
+
+/** Manual "Reflect now": regenerates the note from conversation summaries. */
+export async function dreamCharacterMemory(
+  characterId: string,
+): Promise<string> {
+  return invoke<string>("dream_character_memory", { characterId });
+}
+
 export async function testSemanticActivation(
   lorebookId: string,
   text: string,

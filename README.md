@@ -2,12 +2,12 @@
 
 AI roleplay desktop application — immersive, private, provider-agnostic.
 
-Built with **Tauri v2** (Rust backend) and **SvelteKit 2 + Svelte 5** (frontend). All data stays local in SQLite. API keys live in your OS keychain, never in the database or code. Inference and remote embedding protocols use **Animist 0.6.0**; in-process local embeddings use **fastembed**.
+Built with **Tauri v2** (Rust backend) and **SvelteKit 2 + Svelte 5** (frontend). All data stays local in SQLite. API keys live in your OS keychain, never in the database or code. Inference, remote embedding protocols, and in-process local embeddings all use **Animist**.
 
 ## Features
 
 - **Multi-provider AI streaming** — OpenAI, Anthropic, Ollama, Synthetic, llama.cpp, oMLX, Z.AI Coding Plan, and custom OpenAI-compatible endpoints
-- **Embeddings** — native Animist embedding providers, OpenAI-compatible remote endpoints, or in-process fastembed/ONNX models
+- **Embeddings** — native Animist embedding providers, OpenAI-compatible remote endpoints, or in-process ONNX models (BGE small / MiniLM) on Animist's tract backend
 - **Character cards** — full CharacterCardV2 spec compatibility; import/export PNG and JSON
 - **AI character generation** — describe an idea, pick a model, get a complete character card
 - **Chat branching** — fork conversations at any message, navigate between branches
@@ -37,8 +37,8 @@ Built with **Tauri v2** (Rust backend) and **SvelteKit 2 + Svelte 5** (frontend)
 | Backend language   | Rust (2021 edition)            |
 | Database           | SQLite (rusqlite, bundled)     |
 | Migrations         | rusqlite-migration             |
-| AI client          | Animist 0.6.0                  |
-| Local embeddings   | fastembed 4.9                  |
+| AI client          | Animist 0.10                   |
+| Local embeddings   | Animist tract (Metal / CPU)    |
 | Tokenization       | tiktoken-rs 0.11               |
 | Async runtime      | tokio (multi-thread)           |
 | Error handling     | thiserror 2                    |

@@ -1,8 +1,11 @@
 //! Embedding service: resolves the configured embedder (a remote provider via
 //! Animist — including its OpenAI-compatible embedding protocol — or a local
-//! fastembed model), caches query vectors, and maintains the derived vector
-//! index in SQLite. Everything here fails soft: callers treat any error as
-//! "embeddings unavailable" and fall back to the no-embedding path.
+//! ONNX model on Animist's tract backend, see `local`), caches query vectors,
+//! and maintains the derived vector index in SQLite. Everything here fails
+//! soft: callers treat any error as "embeddings unavailable" and fall back to
+//! the no-embedding path.
+
+pub mod local;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +18,8 @@ use crate::db::DbCommand;
 use crate::domain::embedding::EmbeddingConfig;
 use crate::domain::provider::ProviderConfig;
 use crate::service::vector::content_hash;
+
+pub use local::local_model_from_key;
 
 /// app_settings key holding the serialized `EmbeddingConfig`.
 pub const EMBEDDING_CONFIG_KEY: &str = "embedding_config";
@@ -30,9 +35,22 @@ pub fn memory_disabled_key(conversation_id: &str) -> String {
 }
 
 /// app_settings key holding a per-character memory cutoff timestamp
-/// (RFC 3339; absent = nothing forgotten). Echo candidates must postdate it.
+/// (RFC 3339; absent = nothing forgotten). Echo candidates and dream
+/// inputs must postdate it.
 pub fn memory_forgotten_key(character_id: &str) -> String {
     format!("memory_forgotten:{character_id}")
+}
+
+/// app_settings key holding a character's consolidated long-term memory
+/// ("dream"); empty or absent = none yet.
+pub fn character_memory_key(character_id: &str) -> String {
+    format!("character_memory:{character_id}")
+}
+
+/// app_settings key holding the RFC 3339 time of the last successful
+/// automatic dream pass for a character.
+pub fn character_memory_dreamed_at_key(character_id: &str) -> String {
+    format!("character_memory_dreamed_at:{character_id}")
 }
 
 /// Reads one app setting as a plain string (None when unset).
@@ -90,13 +108,20 @@ pub enum Embedder {
         api_key: String,
         model: animist::provider::EmbeddingModel,
     },
-    Local(Arc<fastembed::TextEmbedding>),
+    /// Local ONNX model on Animist's tract backend. Handles are `Arc`s, so
+    /// clones share the worker thread and loaded session.
+    Local {
+        provider: animist::provider::EmbeddingProvider,
+        model: animist::provider::EmbeddingModel,
+    },
 }
 
 impl Embedder {
     pub async fn embed_text(&self, text: &str) -> Result<Vec<f32>, String> {
         match self {
-            Embedder::Remote { provider, model } => {
+            // Native Animist providers and the local tract backend share one
+            // async `embed`; tract runs inference on its own worker thread.
+            Embedder::Remote { provider, model } | Embedder::Local { provider, model } => {
                 let request = animist::provider::EmbeddingRequest::builder()
                     .input(vec![text.to_string()])
                     .build();
@@ -143,47 +168,14 @@ impl Embedder {
                     .next()
                     .ok_or_else(|| "Embedding response was empty".into())
             }
-            Embedder::Local(model) => {
-                // fastembed inference blocks the calling thread (in-process
-                // ONNX) — keep it off the async runtime workers.
-                let model = Arc::clone(model);
-                let text = text.to_string();
-                tokio::task::spawn_blocking(move || {
-                    model
-                        .embed(vec![text], None)
-                        .map_err(|e| e.to_string())?
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| "Local embedding response was empty".to_string())
-                })
-                .await
-                .map_err(|e| format!("local embedding task failed: {e}"))?
-            }
         }
     }
 }
 
-/// Local fastembed models offered in Settings. Keys are stable config strings.
-pub fn local_model_choices() -> &'static [(&'static str, &'static str)] {
-    &[
-        (
-            "nomic-embed-text-v1.5",
-            "Nomic embed v1.5 · 768 dims · ~100 MB",
-        ),
-        ("bge-small-en-v1.5", "BGE small EN v1.5 · 384 dims · ~35 MB"),
-    ]
-}
-
-fn local_model_from_key(key: &str) -> Result<fastembed::EmbeddingModel, String> {
-    match key {
-        "nomic-embed-text-v1.5" => Ok(fastembed::EmbeddingModel::NomicEmbedTextV15),
-        "bge-small-en-v1.5" => Ok(fastembed::EmbeddingModel::BGESmallENV15),
-        other => Err(format!("Unknown local embedding model: {other}")),
-    }
-}
-
 /// Stable identity of an embedding space. Stored on every row; switching to a
-/// different key invalidates the index until rebuilt.
+/// different key invalidates the index until rebuilt. Local keys carry the
+/// Animist release and pinned weights revision so a runtime or weights change
+/// never silently reuses old vectors.
 pub fn model_key_for(
     config: &EmbeddingConfig,
     provider_type: Option<&crate::domain::provider::ProviderType>,
@@ -197,7 +189,15 @@ pub fn model_key_for(
                 .unwrap_or_else(|| "unknown".to_string());
             format!("remote:{slug}:{model}")
         }
-        EmbeddingConfig::Local { model } => format!("local:{model}"),
+        EmbeddingConfig::Local { model } => {
+            let revision = local_model_from_key(model)
+                .map(|m| &m.revision[..7])
+                .unwrap_or("unknown");
+            format!(
+                "local:animist-{}/{model}@{revision}",
+                local::ANIMIST_BACKEND_VERSION
+            )
+        }
     }
 }
 
@@ -206,14 +206,41 @@ pub fn model_key_for(
 pub struct LoadedEmbedder {
     pub model_key: String,
     pub embedder: Embedder,
+    /// Query-side instruction for asymmetric local models; documents are
+    /// embedded bare.
+    pub query_instruction: Option<&'static str>,
+}
+
+impl LoadedEmbedder {
+    /// The text actually embedded for a query: length-capped, with the
+    /// model's query instruction prepended when it has one.
+    pub fn query_input(&self, text: &str) -> String {
+        let mut text: String = text.chars().take(MAX_EMBED_TEXT_CHARS).collect();
+        if let Some(instruction) = self.query_instruction {
+            text.insert_str(0, instruction);
+        }
+        text
+    }
+
+    /// Embeds query-side text (scan windows, recall queries, search terms).
+    pub async fn embed_query(&self, text: &str) -> Result<Vec<f32>, String> {
+        let input = self.query_input(text);
+        self.embedder.embed_text(&input).await
+    }
+}
+
+/// A loaded local tract provider; clones share the worker + ONNX session.
+struct LocalHandle {
+    provider: animist::provider::EmbeddingProvider,
+    model: animist::provider::EmbeddingModel,
 }
 
 struct RuntimeInner {
     /// Cached resolved embedder for the current config.
     loaded: Option<Arc<LoadedEmbedder>>,
-    /// Loaded local fastembed handle keyed by the model string; clones share
-    /// the ONNX session so the (blocking, downloading) load happens once.
-    local_handle: Option<(String, Arc<fastembed::TextEmbedding>)>,
+    /// Loaded local provider keyed by model key, so the (downloading,
+    /// session-loading) load happens once per model.
+    local_handle: Option<(String, Arc<LocalHandle>)>,
     /// (text, model_key) → vector. Small LRU-ish cache cleared when full.
     query_cache: HashMap<(String, String), Vec<f32>>,
 }
@@ -223,6 +250,9 @@ struct RuntimeInner {
 #[derive(Clone)]
 pub struct EmbeddingRuntime {
     inner: Arc<Mutex<RuntimeInner>>,
+    /// Serializes local model loads so two callers never download or load
+    /// the same weights at once.
+    local_load_lock: Arc<tokio::sync::Mutex<()>>,
     rebuild_running: Arc<AtomicBool>,
 }
 
@@ -240,6 +270,7 @@ impl EmbeddingRuntime {
                 local_handle: None,
                 query_cache: HashMap::new(),
             })),
+            local_load_lock: Arc::new(tokio::sync::Mutex::new(())),
             rebuild_running: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -260,7 +291,11 @@ impl EmbeddingRuntime {
         }
 
         let config = load_embedding_config(db).await?;
-        let loaded = self.build(&config, db).await?;
+        let loaded = match &config {
+            EmbeddingConfig::None => return Err("Embeddings are not configured".to_string()),
+            EmbeddingConfig::Remote { .. } => self.build_remote(&config, db).await?,
+            EmbeddingConfig::Local { model } => self.build_local(model).await?,
+        };
         let loaded = Arc::new(loaded);
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -277,76 +312,95 @@ impl EmbeddingRuntime {
             .clone()
     }
 
-    async fn build(
+    /// Loads a local model by its config key — downloads the pinned
+    /// artifacts on first use, then caches the tract provider. Public so the
+    /// lorebook eval can load a model without a database.
+    pub async fn build_local(&self, model_key: &str) -> Result<LoadedEmbedder, String> {
+        let model = local_model_from_key(model_key)
+            .ok_or_else(|| format!("Unknown local embedding model: {model_key}"))?;
+
+        let handle = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .local_handle
+                .as_ref()
+                .filter(|(key, _)| key == model.key)
+                .map(|(_, handle)| Arc::clone(handle))
+        };
+        let handle = match handle {
+            Some(handle) => handle,
+            None => {
+                // Single-flight: the download and session load happen once.
+                let _serial = self.local_load_lock.lock().await;
+                let handle = {
+                    let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .local_handle
+                        .as_ref()
+                        .filter(|(key, _)| key == model.key)
+                        .map(|(_, handle)| Arc::clone(handle))
+                };
+                if let Some(handle) = handle {
+                    handle
+                } else {
+                    let cache_dir = local::model_cache_dir(model)?;
+                    let artifacts =
+                        local::ensure_downloaded(model, &cache_dir, local::DEFAULT_BASE_URL)
+                            .await?;
+                    let (provider, embedding_model) =
+                        local::build_tract_embedder(model, &artifacts)?;
+                    let handle = Arc::new(LocalHandle {
+                        provider,
+                        model: embedding_model,
+                    });
+                    self.inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .local_handle = Some((model.key.to_string(), Arc::clone(&handle)));
+                    handle
+                }
+            }
+        };
+
+        Ok(LoadedEmbedder {
+            model_key: model_key_for(
+                &EmbeddingConfig::Local {
+                    model: model.key.to_string(),
+                },
+                None,
+            ),
+            embedder: Embedder::Local {
+                provider: handle.provider.clone(),
+                model: handle.model.clone(),
+            },
+            query_instruction: model.query_instruction,
+        })
+    }
+
+    async fn build_remote(
         &self,
         config: &EmbeddingConfig,
         db: &std::sync::mpsc::Sender<DbCommand>,
     ) -> Result<LoadedEmbedder, String> {
-        match config {
-            EmbeddingConfig::None => Err("Embeddings are not configured".to_string()),
-            EmbeddingConfig::Remote { provider_id, model } => {
-                if model.trim().is_empty() {
-                    return Err("Embedding model is not set".to_string());
-                }
-                let provider = load_provider(db, provider_id)
-                    .await?
-                    .ok_or_else(|| "Embedding provider not found".to_string())?;
-                if !provider.enabled {
-                    return Err("Embedding provider is disabled".to_string());
-                }
-                let api_key = load_provider_key(&provider).await?;
-                let embedder = build_remote_embedder(&provider, model, &api_key)?;
-                Ok(LoadedEmbedder {
-                    model_key: model_key_for(config, Some(&provider.provider_type)),
-                    embedder,
-                })
-            }
-            EmbeddingConfig::Local { model } => {
-                let fast_model = local_model_from_key(model)?;
-                let handle = self.local_handle(&fast_model, model).await?;
-                Ok(LoadedEmbedder {
-                    model_key: model_key_for(config, None),
-                    embedder: Embedder::Local(handle),
-                })
-            }
+        let EmbeddingConfig::Remote { provider_id, model } = config else {
+            return Err("Not a remote embedding config".to_string());
+        };
+        if model.trim().is_empty() {
+            return Err("Embedding model is not set".to_string());
         }
-    }
-
-    async fn local_handle(
-        &self,
-        fast_model: &fastembed::EmbeddingModel,
-        model_key: &str,
-    ) -> Result<Arc<fastembed::TextEmbedding>, String> {
-        if let Some((key, handle)) = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .local_handle
-            .clone()
-        {
-            if key == model_key {
-                return Ok(handle);
-            }
+        let provider = load_provider(db, provider_id)
+            .await?
+            .ok_or_else(|| "Embedding provider not found".to_string())?;
+        if !provider.enabled {
+            return Err("Embedding provider is disabled".to_string());
         }
-
-        // First use downloads the model — keep the blocking load off the
-        // async runtime and surface failures as plain strings.
-        let fast_model = fast_model.clone();
-        let handle = tokio::task::spawn_blocking(move || {
-            fastembed::TextEmbedding::try_new(
-                fastembed::InitOptions::new(fast_model).with_show_download_progress(true),
-            )
-            .map_err(|e| e.to_string())
+        let api_key = load_provider_key(&provider).await?;
+        let embedder = build_remote_embedder(&provider, model, &api_key)?;
+        Ok(LoadedEmbedder {
+            model_key: model_key_for(config, Some(&provider.provider_type)),
+            embedder,
+            query_instruction: None,
         })
-        .await
-        .map_err(|e| format!("local model load task failed: {e}"))??;
-        let handle = Arc::new(handle);
-
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .local_handle = Some((model_key.to_string(), handle.clone()));
-        Ok(handle)
     }
 
     /// Embeds a query text with a small cache. This is the interactive path
@@ -357,8 +411,8 @@ impl EmbeddingRuntime {
         text: &str,
     ) -> Result<Vec<f32>, String> {
         let loaded = self.resolve(db).await?;
-        let text: String = text.chars().take(MAX_EMBED_TEXT_CHARS).collect();
-        let cache_key = (text.clone(), loaded.model_key.clone());
+        let input = loaded.query_input(text);
+        let cache_key = (input.clone(), loaded.model_key.clone());
 
         if let Some(vector) = self
             .inner
@@ -371,7 +425,7 @@ impl EmbeddingRuntime {
             return Ok(vector);
         }
 
-        let vector = loaded.embedder.embed_text(&text).await?;
+        let vector = loaded.embedder.embed_text(&input).await?;
 
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.query_cache.len() >= QUERY_CACHE_CAPACITY {
@@ -390,7 +444,6 @@ impl EmbeddingRuntime {
 // ── Remote embedder construction (per provider type) ────────────────────────
 
 /// Native Animist embedding clients plus its reusable OpenAI protocol adapter.
-/// Fastembed remains a direct dependency for in-process ONNX inference.
 fn build_remote_embedder(
     provider: &ProviderConfig,
     model: &str,
@@ -733,18 +786,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_local_model_choices_have_keys() {
-        assert!(local_model_choices().iter().all(|(key, _)| !key.is_empty()));
-    }
-
-    #[test]
-    fn test_local_model_from_key() {
-        assert!(local_model_from_key("nomic-embed-text-v1.5").is_ok());
-        assert!(local_model_from_key("bge-small-en-v1.5").is_ok());
-        assert!(local_model_from_key("nope").is_err());
-    }
-
-    #[test]
     fn embedding_capabilities_agree_with_provider_construction() {
         use crate::domain::provider::ProviderType;
         for kind in [
@@ -793,7 +834,34 @@ mod tests {
         let local = EmbeddingConfig::Local {
             model: "bge-small-en-v1.5".to_string(),
         };
-        assert_eq!(model_key_for(&local, None), "local:bge-small-en-v1.5");
+        assert_eq!(
+            model_key_for(&local, None),
+            "local:animist-0.10/bge-small-en-v1.5@5c38ec7"
+        );
+
+        // A saved model the registry no longer knows (e.g. nomic) never
+        // reuses its old vectors: its key differs from every `local:<model>`.
+        let unknown = EmbeddingConfig::Local {
+            model: "nomic-embed-text-v1.5".to_string(),
+        };
+        assert_eq!(
+            model_key_for(&unknown, None),
+            "local:animist-0.10/nomic-embed-text-v1.5@unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_local_model_errors_without_touching_the_network() {
+        let runtime = EmbeddingRuntime::new();
+        let error = runtime
+            .build_local("nomic-embed-text-v1.5")
+            .await
+            .err()
+            .expect("unknown model must error");
+        assert_eq!(
+            error,
+            "Unknown local embedding model: nomic-embed-text-v1.5"
+        );
     }
 
     #[tokio::test]

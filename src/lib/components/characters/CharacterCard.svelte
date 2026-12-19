@@ -2,7 +2,7 @@
 	import type { CharacterCard } from '$lib/types';
 	import { app } from '$lib/stores/app.svelte';
 	import { Avatar, Tag, KebabMenu, KebabMenuItem, KebabMenuSeparator } from '$lib/components/ui';
-	import { MessageSquare, Pencil, Trash2, Download, Eraser } from '@lucide/svelte';
+	import { MessageSquare, Pencil, Trash2, Download, Eraser, Brain } from '@lucide/svelte';
 
 	interface Props {
 		character: CharacterCard;
@@ -12,14 +12,15 @@
 		onexport?: (id: string) => void;
 		onforget?: (id: string) => void;
 		onrestore?: (id: string) => void;
+		onremember?: (id: string) => void;
 	}
 
-	let { character, onchat, onedit, ondelete, onexport, onforget, onrestore }: Props =
+	let { character, onchat, onedit, ondelete, onexport, onforget, onrestore, onremember }: Props =
 		$props();
 
-	let memory_relevant = $derived(
-		app.embeddings_enabled && app.cross_conversation_memory
-	);
+	/** Cross-conversation memory features apply to this character (the
+	 *  toggle alone gates them — they work without embeddings). */
+	let memory_relevant = $derived(app.cross_conversation_memory);
 	let memories_forgotten = $derived(app.forgotten_memories.has(character.id));
 </script>
 
@@ -83,6 +84,12 @@
 				<Download class="size-3.5" />
 				Export
 			</KebabMenuItem>
+			{#if memory_relevant && onremember}
+				<KebabMenuItem onclick={() => onremember(character.id)}>
+					<Brain class="size-3.5" />
+					What {character.name} remembers…
+				</KebabMenuItem>
+			{/if}
 			{#if memory_relevant && (onforget || onrestore)}
 				{#if memories_forgotten}
 					<KebabMenuItem onclick={() => onrestore?.(character.id)}>

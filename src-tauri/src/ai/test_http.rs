@@ -17,6 +17,63 @@ pub async fn hanging_server() -> (String, tokio::task::JoinHandle<(String, Value
     server_impl(200, chat_body("Partial", false), true).await
 }
 
+/// Serves one fixed body per connection, in order, and returns every
+/// request's request line + headers once all have been served. For GET
+/// downloads (no request body). The URL has no path suffix.
+pub async fn files_server(
+    bodies: Vec<(u16, Vec<u8>)>,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    files_server_impl(bodies.into_iter().map(|(s, b)| (s, b, None)).collect()).await
+}
+
+/// Like [`files_server`] for one body whose `Content-Length` overstates
+/// the payload, so the client sees a truncated transfer.
+pub async fn files_server_short(body: Vec<u8>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    files_server_impl(vec![(200, body, Some(64))]).await
+}
+
+async fn files_server_impl(
+    bodies: Vec<(u16, Vec<u8>, Option<usize>)>,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for (status, body, short_by) in bodies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let headers = loop {
+                let mut buf = [0; 4096];
+                let count = socket.read(&mut buf).await.unwrap();
+                assert_ne!(count, 0);
+                bytes.extend_from_slice(&buf[..count]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break String::from_utf8(bytes[..end].to_vec()).unwrap();
+                }
+            };
+            requests.push(headers);
+            let declared = body.len() + short_by.unwrap_or(0);
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/octet-stream\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            // Deliberately split the payload across network reads.
+            for chunk in body.chunks(7) {
+                if socket.write_all(chunk).await.is_err() {
+                    break;
+                }
+            }
+        }
+        requests
+    });
+    (url, task)
+}
+
 async fn server_impl(
     status: u16,
     body: String,

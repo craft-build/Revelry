@@ -33,6 +33,9 @@ import {
   setCharacterMemoryForgotten as apiSetCharacterMemoryForgotten,
   getConversationMemoryEnabled as apiGetConversationMemoryEnabled,
   listCharacterMemoryForgotten as apiListCharacterMemoryForgotten,
+  getCharacterMemory as apiGetCharacterMemory,
+  setCharacterMemory as apiSetCharacterMemory,
+  dreamCharacterMemory as apiDreamCharacterMemory,
   getEmbeddingStatus as apiGetEmbeddingStatus,
   testEmbedding as apiTestEmbedding,
   rebuildEmbeddingIndex as apiRebuildEmbeddingIndex,
@@ -194,6 +197,13 @@ class AppState {
   /** Cross-conversation memory participation for the active conversation
    *  (null = unknown/not loaded yet). */
   active_memory_enabled = $state<boolean | null>(null);
+  /** The consolidated long-term memory note ("dream") last loaded, and
+   *  the character it belongs to. Loaded when a conversation opens or the
+   *  memory dialog opens; edited in CharacterMemoryDialog. */
+  character_memory = $state("");
+  character_memory_for = $state<string | null>(null);
+  /** Character whose memory dialog is open (null = closed). */
+  memory_dialog_character_id = $state<string | null>(null);
 
   // ── Character generation state ──────────────────────────────────────────
   is_generating_character = $state<boolean>(false);
@@ -520,6 +530,9 @@ class AppState {
         }
       })
       .catch(() => {});
+    // The character's consolidated memory note (works without embeddings).
+    if (this.active_character)
+      this.loadCharacterMemory(this.active_character.id);
     // Load character lorebooks and regex scripts when opening conversation
     if (this.active_character) {
       this.loadCharacterLorebooks(this.active_character.id);
@@ -537,6 +550,8 @@ class AppState {
     this.character_lorebooks = [];
     this.lorebook_details = [];
     this.lorebook_detail_open = false;
+    this.character_memory = "";
+    this.character_memory_for = null;
   }
 
   appendMessage(message: Message) {
@@ -936,7 +951,7 @@ class AppState {
 
   /** Marks (or unmarks) a character's cross-conversation memories as
    *  forgotten. Forgotten = nothing before now is ever recalled again;
-   *  vectors are untouched. */
+   *  vectors are untouched, the consolidated note is emptied. */
   async setCharacterMemoryForgotten(
     characterId: string,
     forgotten: boolean,
@@ -944,9 +959,73 @@ class AppState {
     await apiSetCharacterMemoryForgotten(characterId, forgotten);
     if (forgotten) {
       this.forgotten_memories.set(characterId, new Date().toISOString());
+      if (this.character_memory_for === characterId) {
+        this.character_memory = "";
+      }
     } else {
       this.forgotten_memories.delete(characterId);
     }
+  }
+
+  /** Loads the consolidated memory note for a character (best-effort).
+   *  Only applied while the UI is still showing that character. */
+  async loadCharacterMemory(characterId: string): Promise<void> {
+    try {
+      const note = await apiGetCharacterMemory(characterId);
+      if (this.showsCharacterMemory(characterId)) {
+        this.character_memory = note;
+        this.character_memory_for = characterId;
+      }
+    } catch (err) {
+      console.error("Failed to load character memory:", err);
+    }
+  }
+
+  /** The open memory dialog's character, else the active chat's. */
+  private showsCharacterMemory(characterId: string): boolean {
+    return (
+      this.memory_dialog_character_id === characterId ||
+      this.active_conversation?.character_id === characterId
+    );
+  }
+
+  /** Saves an edited note (empty clears). Rejected errors reach the dialog. */
+  async saveCharacterMemory(
+    characterId: string,
+    content: string,
+  ): Promise<void> {
+    await apiSetCharacterMemory(characterId, content);
+    if (this.showsCharacterMemory(characterId)) {
+      this.character_memory = content;
+      this.character_memory_for = characterId;
+    }
+  }
+
+  /** Manual "Reflect now": regenerates the note from conversation summaries
+   *  via the chat provider; resolves with the new note. */
+  async dreamCharacterMemory(characterId: string): Promise<string> {
+    const note = await apiDreamCharacterMemory(characterId);
+    if (this.showsCharacterMemory(characterId)) {
+      this.character_memory = note;
+      this.character_memory_for = characterId;
+    }
+    return note;
+  }
+
+  /** Opens the memory dialog for a character and loads its note. */
+  openMemoryDialog(characterId: string): void {
+    this.memory_dialog_character_id = characterId;
+    this.character_memory = "";
+    this.character_memory_for = null;
+    void this.loadCharacterMemory(characterId);
+  }
+
+  closeMemoryDialog(): void {
+    this.memory_dialog_character_id = null;
+    // Reload the active chat's note so a Library edit of another character
+    // does not linger in the chat header's state.
+    if (this.active_character)
+      void this.loadCharacterMemory(this.active_character.id);
   }
 
   /** Toggles cross-conversation memory for the active conversation. */

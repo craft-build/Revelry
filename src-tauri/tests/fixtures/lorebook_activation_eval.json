@@ -1,0 +1,362 @@
+{
+  "lorebook": "Emberfall Vale",
+  "notes": [
+    "Exact-set activation eval for service::lorebook. Entry ids are stable and referenced by the scenes.",
+    "Every entry is keyword/semantic/hybrid with a character_only or user_only role filter (always-entries fire trivially).",
+    "Two deliberate one-way recursion chains: wyrmwood -> gloamcap (the forest's content names the mushroom) and ash-road -> salt-flats (the road's content names the flats). Expected sets include them.",
+    "expect_keyword is the activated set with no embeddings (semantic-mode entries then fall back to their keywords on the role-filtered scan text); expect_semantic is the ground truth with embeddings.",
+    "Keywords are substrings (case-insensitive): keep scene text free of keys that are not meant to fire."
+  ],
+  "entries": [
+    {
+      "id": "wyrmwood",
+      "keys": ["wyrmwood"],
+      "mode": "keyword",
+      "activation": "character_only",
+      "content": "The Wyrmwood is a petrified forest west of the vale. Its trees turned to grey stone three centuries ago, and nothing grows beneath them but gloamcap mushrooms and moss."
+    },
+    {
+      "id": "salt-queen",
+      "keys": ["salt queen"],
+      "mode": "keyword",
+      "activation": "character_only",
+      "content": "The Salt Queen rules the brine marshes beyond the eastern flats. She has not been seen in the vale since the Embargo of Lanterns, though her tax collectors still come each autumn."
+    },
+    {
+      "id": "lumen-moths",
+      "keys": ["lumen moth"],
+      "mode": "semantic",
+      "threshold": 0.55,
+      "activation": "character_only",
+      "content": "Lumen moths are palm-sized insects that drink light from lanterns. A swarm can dim a street in minutes, leaving only the cold glow of their wings."
+    },
+    {
+      "id": "tidebell",
+      "keys": ["tidebell"],
+      "mode": "semantic",
+      "threshold": 0.6,
+      "activation": "user_only",
+      "content": "The Tidebell hangs in the harbour chapel. It rings by itself before a storm surge, sometimes a full day early, and the fishers refuse to sail until it falls silent."
+    },
+    {
+      "id": "gloamcap",
+      "keys": ["gloamcap"],
+      "mode": "hybrid",
+      "threshold": 0.65,
+      "activation": "character_only",
+      "content": "Gloamcap mushrooms grow only in the petrified forest's shade. Eaten raw they dull pain; steeped into tea they let a person dream another's memory for a single night."
+    },
+    {
+      "id": "ash-road",
+      "keys": ["ash road"],
+      "mode": "keyword",
+      "activation": "character_only",
+      "content": "The Ash Road runs from the vale to the salt flats, built on the cinders of the old king's pyre. Travellers leave a coin at every milestone for safe passage."
+    },
+    {
+      "id": "sorrow-glass",
+      "keys": ["sorrow glass"],
+      "mode": "semantic",
+      "threshold": 0.6,
+      "activation": "character_only",
+      "content": "Sorrow glass is obsidian that holds the last reflection of whoever died nearest to it. Mourners wear it as a pendant so the dead can still see the sky."
+    },
+    {
+      "id": "kettle-giant",
+      "keys": ["kettle giant", "brannoc"],
+      "mode": "hybrid",
+      "threshold": 0.5,
+      "activation": "character_only",
+      "content": "Brannoc, the kettle giant, boils the vale's hot springs. He trades warm water for salt and hums old work songs that shake the roofs."
+    },
+    {
+      "id": "hollow-choir",
+      "keys": ["hollow choir"],
+      "mode": "semantic",
+      "threshold": 0.7,
+      "activation": "character_only",
+      "content": "The Hollow Choir is a sound, not a people: voices that drift from the petrified forest at night, repeating words spoken years ago by people long gone."
+    },
+    {
+      "id": "salt-flats",
+      "keys": ["salt flats"],
+      "mode": "keyword",
+      "activation": "character_only",
+      "content": "The Salt Flats stretch east of the vale for three days' travel. Caravans cross them only at dawn, before the mirages rise."
+    },
+    {
+      "id": "fen-witch",
+      "keys": ["fen witch"],
+      "mode": "semantic",
+      "threshold": 0.65,
+      "activation": "character_only",
+      "content": "The fen witch of Hollow Mere trades in secrets. She takes payment in memories, never coin, and always remembers the deal better than the one who made it."
+    },
+    {
+      "id": "lamplighters",
+      "keys": ["lamplighter"],
+      "mode": "hybrid",
+      "threshold": 0.6,
+      "activation": "character_only",
+      "content": "The lamplighters of the vale carry brass lanterns on long poles. They are the only ones who walk at dusk during moth season."
+    }
+  ],
+  "scenes": [
+    {
+      "id": "tavern-intro",
+      "name": "Arrival at the tavern",
+      "messages": [
+        {
+          "role": "user",
+          "content": "We push open the tavern door in Emberfall Vale and shake the rain off our cloaks."
+        },
+        {
+          "role": "assistant",
+          "content": "The keeper looks up from polishing a brass lantern. \"Rooms are two coppers, three if you want a window.\""
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": []
+    },
+    {
+      "id": "ask-about-forest",
+      "name": "Asking about the petrified forest",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What do the locals say about the Wyrmwood?"
+        },
+        {
+          "role": "assistant",
+          "content": "They say the Wyrmwood's trees turned to stone when the old king burned. Nobody cuts them; the wood bleeds."
+        }
+      ],
+      "expect_keyword": ["wyrmwood", "gloamcap"],
+      "expect_semantic": ["wyrmwood", "gloamcap"]
+    },
+    {
+      "id": "night-voices",
+      "name": "Singing at the treeline",
+      "messages": [
+        {
+          "role": "user",
+          "content": "As we camp at the treeline I hear singing, faint, like a song remembered from years ago."
+        },
+        {
+          "role": "assistant",
+          "content": "\"That is not singing,\" Wren whispers. \"That is the Choir. Do not answer it.\""
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": ["hollow-choir"]
+    },
+    {
+      "id": "road-directions",
+      "name": "Directions across the flats",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Which way to the salt flats? We want to cross before noon."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Take the Ash Road east,\" says the keeper. \"And leave a coin at each milestone, or the old king's men will follow you.\""
+        }
+      ],
+      "expect_keyword": ["ash-road", "salt-flats"],
+      "expect_semantic": ["ash-road", "salt-flats"]
+    },
+    {
+      "id": "moth-infestation",
+      "name": "Lamps drunk dry",
+      "messages": [
+        {
+          "role": "user",
+          "content": "The lamps on our street went dark last night, all at once, and now there are pale wings everywhere."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Moths,\" the keeper mutters. \"Lumen moths. They drank the lamps dry. Keep your shutters closed after dusk.\""
+        }
+      ],
+      "expect_keyword": ["lumen-moths"],
+      "expect_semantic": ["lumen-moths"]
+    },
+    {
+      "id": "storm-warning",
+      "name": "A bell nobody is ringing",
+      "messages": [
+        {
+          "role": "user",
+          "content": "A bell is ringing from the harbour, but nobody is pulling the rope."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Then a surge is coming,\" Wren says, already tying down the boat. \"We do not sail until it stops.\""
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": ["tidebell"]
+    },
+    {
+      "id": "funeral",
+      "name": "The miller's funeral",
+      "messages": [
+        {
+          "role": "user",
+          "content": "We bury the miller at dusk. His widow wears a black stone on a chain and keeps looking at the sky."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Sorrow glass,\" Wren says quietly. \"So he can still see the stars.\""
+        }
+      ],
+      "expect_keyword": ["sorrow-glass"],
+      "expect_semantic": ["sorrow-glass"]
+    },
+    {
+      "id": "hot-springs",
+      "name": "Knocking on the giant's kettle",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I knock on the giant's kettle and ask for hot water for the baths."
+        },
+        {
+          "role": "assistant",
+          "content": "Brannoc's laugh rumbles up through the floor. \"Salt first, water after. Always salt first.\""
+        }
+      ],
+      "expect_keyword": ["kettle-giant"],
+      "expect_semantic": ["kettle-giant"]
+    },
+    {
+      "id": "market-haggle",
+      "name": "Haggling over dried mushrooms",
+      "messages": [
+        {
+          "role": "user",
+          "content": "At the market I haggle over dried mushrooms that grow in the petrified forest."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Forest caps are rare this year,\" the grey-cloaked woman says. \"Three coppers, no less. Eat one and you will dream a stranger's night.\""
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": ["gloamcap"]
+    },
+    {
+      "id": "salt-queen-rumour",
+      "name": "The Queen's collectors",
+      "messages": [
+        {
+          "role": "user",
+          "content": "A caravan guard swears the Salt Queen's collectors took half his cargo at the border."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Count yourself lucky,\" the keeper says. \"Last autumn the Salt Queen's men took the whole cart, mule and all.\""
+        }
+      ],
+      "expect_keyword": ["salt-queen"],
+      "expect_semantic": ["salt-queen"]
+    },
+    {
+      "id": "dusk-walk",
+      "name": "Waiting for the lamplighter",
+      "messages": [
+        {
+          "role": "user",
+          "content": "It is getting dark. Should we still walk to the east gate?"
+        },
+        {
+          "role": "assistant",
+          "content": "\"Wait for the lamplighter,\" Wren says. \"He is just coming up the street with his pole, and the moths follow the lamps.\""
+        }
+      ],
+      "expect_keyword": ["lamplighters"],
+      "expect_semantic": ["lamplighters"]
+    },
+    {
+      "id": "memory-trade",
+      "name": "A trade in memories",
+      "messages": [
+        {
+          "role": "user",
+          "content": "The woman in the reeds says she will tell me where the miller hid his coin, if I give her one childhood summer."
+        },
+        {
+          "role": "assistant",
+          "content": "Wren grabs my sleeve. \"Do not. She keeps what she takes, and she always remembers the bargain better than you.\""
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": ["fen-witch"]
+    },
+    {
+      "id": "orchard-pests",
+      "name": "Pale wings in the orchard",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Someone has been through the orchard and stripped every apple tree overnight."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Pale wings in the grass,\" Wren says. \"They drank the light from the lanterns on the road. Lamp-wings. You will see them at night.\""
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": ["lumen-moths"]
+    },
+    {
+      "id": "quiet-morning",
+      "name": "A quiet morning",
+      "messages": [
+        {
+          "role": "user",
+          "content": "We buy bread at the bakery and watch the fishing boats come in."
+        },
+        {
+          "role": "assistant",
+          "content": "The harbour is calm. Gulls fight over the hull of a herring, and a child chases them along the quay."
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": []
+    },
+    {
+      "id": "night-in-woods",
+      "name": "Eating a grey mushroom",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I walk into the petrified forest alone, past the milestone, and eat one of the grey mushrooms."
+        },
+        {
+          "role": "assistant",
+          "content": "The world softens. For a moment you are someone else, dreaming under the Wyrmwood, and the dream is warm."
+        }
+      ],
+      "expect_keyword": ["wyrmwood", "gloamcap"],
+      "expect_semantic": ["wyrmwood", "gloamcap"]
+    },
+    {
+      "id": "figure-on-the-pier",
+      "name": "A figure on the pier",
+      "messages": [
+        {
+          "role": "user",
+          "content": "A pale figure stands at the end of the pier. When I look again, it is gone."
+        },
+        {
+          "role": "assistant",
+          "content": "\"Fog playing tricks,\" the keeper says, not meeting my eyes. \"Best forget it.\""
+        }
+      ],
+      "expect_keyword": [],
+      "expect_semantic": []
+    }
+  ]
+}

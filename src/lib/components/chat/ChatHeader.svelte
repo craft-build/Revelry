@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { app } from '$lib/stores/app.svelte';
 	import { Avatar, Tooltip } from '$lib/components/ui';
-	import { GitBranch, SlidersHorizontal, Brain, BrainCircuit } from '@lucide/svelte';
+	import { GitBranch, SlidersHorizontal, Brain, BrainCircuit, NotebookPen } from '@lucide/svelte';
 	import { Popover } from 'bits-ui';
 	import { Check, Trash2 } from '@lucide/svelte';
 	import { cn } from '$lib/utils';
@@ -12,10 +12,11 @@
 	let hasBranches = $derived(app.branches.length > 0);
 
 	/** Cross-conversation memory toggle visibility: memory features on and
-	 *  the open conversation's character has other chats to recall from. */
+	 *  the open conversation's character has other chats to recall from.
+	 *  Echoes need embeddings, but the toggle itself and the character's
+	 *  memory note work without them. */
 	let memory_toggle_visible = $derived(
-		app.embeddings_enabled &&
-			app.cross_conversation_memory &&
+		app.cross_conversation_memory &&
 			app.active_conversation !== undefined &&
 			app.conversations.some(
 				(c) =>
@@ -24,6 +25,10 @@
 			),
 	);
 	let memory_enabled = $derived(app.active_memory_enabled ?? true);
+	/** View/edit what the active character remembers across chats. */
+	let memory_note_visible = $derived(
+		app.cross_conversation_memory && app.active_character !== undefined,
+	);
 
 	let deletingBranchId = $state<string | null>(null);
 
@@ -213,7 +218,7 @@
 		{#if memory_toggle_visible}
 			<Tooltip
 				text={memory_enabled
-					? 'Cross-conversation memory on — this chat receives recalled moments'
+					? 'Cross-conversation memory on — this chat receives recalled moments and their memory note'
 					: 'Cross-conversation memory off for this chat'}
 			>
 				<button
@@ -233,6 +238,19 @@
 					{:else}
 						<Brain class="size-4" />
 					{/if}
+				</button>
+			</Tooltip>
+		{/if}
+
+		{#if memory_note_visible && app.active_character}
+			<Tooltip text={`What ${app.active_character.name} remembers — view or edit`}>
+				<button
+					type="button"
+					onclick={() => app.active_character && app.openMemoryDialog(app.active_character.id)}
+					class="inline-flex size-8 items-center justify-center rounded-(--radius-md) text-(--color-muted) transition-colors hover:bg-(--color-surface-hover) hover:text-(--color-foreground)"
+					aria-label="What {app.active_character.name} remembers"
+				>
+					<NotebookPen class="size-4" />
 				</button>
 			</Tooltip>
 		{/if}

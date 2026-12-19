@@ -408,7 +408,7 @@
 							class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
 						>
 							{#each app.filtered_characters as character (character.id)}
-								<CharacterCard {character} onchat={startChat} onedit={openEditEditor} ondelete={openDeleteDialog} onexport={handleExport} onforget={openForgetDialog} onrestore={handleRestoreMemories} />
+								<CharacterCard {character} onchat={startChat} onedit={openEditEditor} ondelete={openDeleteDialog} onexport={handleExport} onforget={openForgetDialog} onrestore={handleRestoreMemories} onremember={(id) => app.openMemoryDialog(id)} />
 							{/each}
 						</div>
 					{/if}

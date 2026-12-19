@@ -567,7 +567,6 @@ mod tests {
             .prepare("SELECT * FROM providers")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -615,7 +614,6 @@ mod tests {
             .prepare("SELECT * FROM characters")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         let expected = [
@@ -659,7 +657,6 @@ mod tests {
             .prepare("SELECT * FROM conversations")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -687,7 +684,6 @@ mod tests {
             .prepare("SELECT * FROM messages")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -770,7 +766,6 @@ mod tests {
             .prepare("SELECT * FROM providers")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -856,7 +851,6 @@ mod tests {
             .prepare("SELECT * FROM personas")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -872,7 +866,6 @@ mod tests {
             .prepare("SELECT * FROM lorebook_entries")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -892,7 +885,6 @@ mod tests {
             .prepare("SELECT * FROM lorebook_entries")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         let expected = vec![
@@ -926,7 +918,6 @@ mod tests {
             .prepare("SELECT * FROM providers")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -942,7 +933,6 @@ mod tests {
             .prepare("SELECT * FROM providers")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -958,7 +948,6 @@ mod tests {
             .prepare("SELECT * FROM conversations")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -976,7 +965,6 @@ mod tests {
             .prepare("SELECT * FROM lorebook_entries")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -992,7 +980,6 @@ mod tests {
             .prepare("SELECT * FROM lorebook_entries")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -1008,7 +995,6 @@ mod tests {
             .prepare("SELECT * FROM lorebook_entries")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -1040,7 +1026,6 @@ mod tests {
             .prepare("SELECT * FROM conversation_lorebooks")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         let expected = vec!["conversation_id", "lorebook_id", "sort_order"];
@@ -1078,7 +1063,6 @@ mod tests {
             .prepare("SELECT * FROM embeddings")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         let expected = vec![
@@ -1106,7 +1090,6 @@ mod tests {
             .prepare("SELECT * FROM lorebook_entries")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(
@@ -1126,7 +1109,6 @@ mod tests {
             .prepare("SELECT * FROM conversations")
             .expect("Failed to prepare")
             .column_names()
-            .iter()
             .map(|s| s.to_string())
             .collect();
         assert!(

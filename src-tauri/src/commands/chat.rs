@@ -5,13 +5,14 @@ use tauri::State;
 use tokio_util::sync::CancellationToken;
 
 use crate::ai::embeddings::{
-    db_call, embed_source, spawn_embed_message, EmbeddingRuntime, EMBED_TIMEOUT_SECS,
+    character_memory_key, db_call, embed_source, memory_disabled_key, read_app_setting,
+    spawn_embed_message, EmbeddingRuntime, CROSS_MEMORY_SETTING_KEY, EMBED_TIMEOUT_SECS,
 };
 use crate::ai::summary::{
     generate_summary, SUMMARY_MIN_TOTAL_MESSAGES, SUMMARY_TRIGGER_NEW_MESSAGES,
 };
 use crate::ai::{
-    AiService, BudgetInfo, GenerationParams, MemoryInfo, MessagePersistence, PostStreamHook,
+    dream, AiService, BudgetInfo, GenerationParams, MemoryInfo, MessagePersistence, PostStreamHook,
     StreamChunk,
 };
 use crate::db::{DbCommand, DbWorker};
@@ -459,10 +460,12 @@ async fn build_semantic_context(
 }
 
 /// Builds the memory-layer input: rolling summary from the conversation row,
-/// message vectors for recall, and a recall query vector from the latest
-/// user message. When the cross-conversation toggle is on, also ranks
-/// semantically similar moments from other conversations with the same
-/// character. Everything degrades to summary-only when embeddings are off.
+/// the character's consolidated memory note, message vectors for recall, and
+/// a recall query vector from the latest user message. When the
+/// cross-conversation toggle is on, also ranks semantically similar moments
+/// from other conversations with the same character. A "start fresh"
+/// conversation opts out of both the note and the echoes. Everything else
+/// degrades to summary-only when embeddings are off.
 async fn build_memory_input(
     runtime: &EmbeddingRuntime,
     sender: &std::sync::mpsc::Sender<DbCommand>,
@@ -475,11 +478,35 @@ async fn build_memory_input(
         query_vector: None,
         message_vectors: std::collections::HashMap::new(),
         external_memories: Vec::new(),
+        character_memory: String::new(),
     };
+
+    // The cross-conversation toggle gates the whole feature; a "start fresh"
+    // conversation opts out of both the note and the echoes.
+    let start_fresh = read_app_setting(sender, &memory_disabled_key(&conversation.id))
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("true");
+    let cross_memory_on = !start_fresh
+        && read_app_setting(sender, CROSS_MEMORY_SETTING_KEY)
+            .await
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("true");
+    if cross_memory_on {
+        if let Ok(Some(note)) =
+            read_app_setting(sender, &character_memory_key(&conversation.character_id)).await
+        {
+            memory.character_memory = note;
+        }
+    }
 
     let loaded = match runtime.resolve(sender).await {
         Ok(loaded) => loaded,
-        Err(_) => return memory, // Embeddings off — summary only.
+        Err(_) => return memory, // Embeddings off — summary + note only.
     };
 
     let namespace = format!("messages:{}", conversation.id);
@@ -515,9 +542,12 @@ async fn build_memory_input(
     }
 
     // Cross-conversation echoes (off by default; every failure is silent).
-    if let Some(query) = memory.query_vector.clone() {
-        if let Ok(echoes) = build_external_memories(sender, &loaded, conversation, &query).await {
-            memory.external_memories = echoes;
+    if !start_fresh {
+        if let Some(query) = memory.query_vector.clone() {
+            if let Ok(echoes) = build_external_memories(sender, &loaded, conversation, &query).await
+            {
+                memory.external_memories = echoes;
+            }
         }
     }
 
@@ -526,7 +556,8 @@ async fn build_memory_input(
 
 /// Ranks messages from *other* conversations with the same character by
 /// similarity to the recall query. Returns verified, top-K echoes; empty
-/// unless the `memory_cross_conversation` setting is "true".
+/// unless the `memory_cross_conversation` setting is "true". The caller
+/// already enforced the per-conversation "start fresh" opt-out.
 async fn build_external_memories(
     sender: &std::sync::mpsc::Sender<DbCommand>,
     loaded: &crate::ai::embeddings::LoadedEmbedder,
@@ -534,21 +565,9 @@ async fn build_external_memories(
     query: &[f32],
 ) -> Result<Vec<crate::service::prompt::ExternalMemory>, String> {
     use crate::ai::embeddings::{
-        memory_disabled_key, memory_forgotten_key, read_app_setting, CROSS_MEMORY_SETTING_KEY,
-        EXTERNAL_MEMORY_LIMIT,
+        memory_forgotten_key, read_app_setting, CROSS_MEMORY_SETTING_KEY, EXTERNAL_MEMORY_LIMIT,
     };
     use crate::service::vector::{content_hash, cosine_similarity};
-
-    // Per-conversation "start fresh" opt-out.
-    if read_app_setting(sender, &memory_disabled_key(&conversation.id))
-        .await
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("true")
-    {
-        return Ok(Vec::new());
-    }
 
     // Global toggle (default off).
     let enabled = read_app_setting(sender, CROSS_MEMORY_SETTING_KEY)
@@ -701,12 +720,12 @@ fn make_post_stream_hook(
             if messages.len() < SUMMARY_MIN_TOTAL_MESSAGES {
                 return;
             }
-            let (previous_summary, summary_upto) =
+            let (previous_summary, summary_upto, character_id) =
                 match db_call(&sender, |reply| DbCommand::LoadConversations { reply }).await {
                     Ok(conversations) => conversations
                         .into_iter()
                         .find(|c| c.id == conversation_id)
-                        .map(|c| (c.summary, c.summary_upto))
+                        .map(|c| (c.summary, c.summary_upto, c.character_id))
                         .unwrap_or_default(),
                     Err(_) => return,
                 };
@@ -747,6 +766,15 @@ fn make_post_stream_hook(
                         tracing::debug!(
                             "story summary refreshed ({} messages covered)",
                             pending.len()
+                        );
+                        // 3. Consolidate the character's memory across
+                        //    conversations (skips silently when ineligible).
+                        dream::spawn_character_dream(
+                            sender.clone(),
+                            provider.clone(),
+                            active_model_name.clone(),
+                            api_key.clone(),
+                            character_id,
                         );
                     }
                 }
@@ -818,12 +846,14 @@ fn assemble_prompt(
     };
 
     let memory = (assembled.memory.summary_injected
+        || assembled.memory.character_memory_injected
         || !assembled.memory.recalled.is_empty()
         || assembled.memory.external_count > 0)
         .then_some(MemoryInfo {
             summary_included: assembled.memory.summary_injected,
             recalled_count: assembled.memory.recalled.len(),
             external_count: assembled.memory.external_count,
+            character_memory_included: assembled.memory.character_memory_injected,
         });
 
     let lorebook_details = assembled.lorebook_details;

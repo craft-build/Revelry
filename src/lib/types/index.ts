@@ -184,6 +184,8 @@ export interface MemoryInfo {
   summaryIncluded: boolean;
   recalledCount: number;
   externalCount: number;
+  /** The character's consolidated long-term memory note was injected. */
+  characterMemoryIncluded: boolean;
 }
 
 /** Context budget info returned from backend after each generation. */
@@ -392,18 +394,16 @@ export interface EmbeddingTestResult {
   latencyMs: number;
 }
 
-/** Local fastembed model choice surfaced in Settings. */
+/** Local ONNX model choice surfaced in Settings. Mirrors the backend
+ *  registry (ai/embeddings/local.rs); the first entry is the default. */
 export interface LocalEmbeddingModel {
   key: string;
   label: string;
 }
 
 export const LOCAL_EMBEDDING_MODELS: LocalEmbeddingModel[] = [
-  {
-    key: "nomic-embed-text-v1.5",
-    label: "Nomic embed v1.5 · 768 dims · ~100 MB",
-  },
-  { key: "bge-small-en-v1.5", label: "BGE small EN v1.5 · 384 dims · ~35 MB" },
+  { key: "bge-small-en-v1.5", label: "BGE small EN v1.5 · 384 dims · ~130 MB" },
+  { key: "all-minilm-l6-v2", label: "MiniLM L6 v2 · 384 dims · ~90 MB" },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────

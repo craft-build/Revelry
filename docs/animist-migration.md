@@ -1,7 +1,8 @@
 # Animist migration
 
-Revelry pins Animist to `=0.6.0`. Rust 1.95 or later is required.
-There is no remaining rig dependency.
+Revelry requires Animist `0.10` with its `tract` and `tract-metal` features
+enabled. Rust 1.95 or later is required. Animist is the only inference
+dependency — rig and the earlier local ONNX runtime are gone.
 
 ## Providers
 
@@ -56,11 +57,21 @@ unauthenticated.
 
 ## Local embeddings and indexes
 
-In-process local inference uses fastembed 4.9 directly, the same library/version
-previously used through rig. Model IDs, model-key strings, input handling, and
-vector storage are unchanged, so existing indexes do not need a migration.
-Model loading/downloads and ONNX inference stay on blocking workers; handles
-are cached. The first use can still download model assets.
+In-process local inference runs on Animist's tract backend: the model
+registry in `src-tauri/src/ai/embeddings/local.rs` pins two ONNX encoders —
+`bge-small-en-v1.5` (default, 384 dims, CLS pooling, query instruction) and
+`all-minilm-l6-v2` (384 dims, mean pooling) — each at an exact Hugging Face
+commit revision. Weights and `tokenizer.json` download once on first use
+(streamed to a `.part` file, then renamed) into
+`<cache dir>/revelry/embeddings/<model key>/`; later runs load offline.
+`TractRuntime::Auto` picks Metal on Apple Silicon and CPU elsewhere, and the
+loaded session is cached for the process lifetime. Queries from asymmetric
+models carry their query instruction; documents are embedded bare.
+
+Local model keys embed the Animist release and the pinned weights revision
+(`local:animist-0.10/bge-small-en-v1.5@5c38ec7`). Vectors from the previous local runtime (`local:<model>` keys) are therefore
+stale after the upgrade and the index rebuilds once; the retired nomic model
+is no longer selectable.
 
 Changing provider type or embedding model changes the embedding-space key and
 requires rebuilding the index. Do not reuse vectors across different spaces,
@@ -70,7 +81,7 @@ Animist, including indices, dimensions, missing vectors, and finite values.
 ## Prompt compatibility
 
 Prompt assembly uses application-owned `PromptMessage` values instead of
-provider-library types. With Animist 0.6.0, Revelry maps each message directly
+provider-library types. With Animist 0.10, Revelry maps each message directly
 to its user, assistant, or system role without changing its position. The
 separate system preamble remains separate and unchanged.
 

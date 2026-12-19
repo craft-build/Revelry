@@ -7,6 +7,8 @@ use anyhow::Result;
 use jiff::Timestamp;
 use rusqlite::{params, Connection};
 
+use std::collections::{HashMap, HashSet};
+
 /// Starts a new conversation with a character.
 /// Loads the character, creates a Conversation with title="Chat with {char.name}",
 /// sets last_message_preview to the character's first_mes, inserts the conversation,
@@ -494,25 +496,50 @@ pub fn load_messages_with_conversation(
     Ok(result)
 }
 
-/// Merges FTS5 search results with semantic-search results: FTS (and title)
-/// hits keep their order and per-conversation dedupe; semantic hits only add
-/// conversations the lexical pass missed. Semantic `rank` carries the cosine
-/// similarity (higher = better, unlike FTS's negative BM25 — the field is
-/// ordering-neutral here because position in the list is what orders).
+/// Smoothing constant for reciprocal-rank fusion. 60 is the standard value
+/// from the original RRF paper; it dampens the advantage of top ranks.
+pub const RRF_K: usize = 60;
+
+/// Fuses the lexical hit list (FTS5 by BM25, then title-LIKE, already
+/// deduped per conversation) with the semantic hit list (cosine order) by
+/// reciprocal-rank fusion: `score(c) = Σ 1 / (RRF_K + rank)` over every list
+/// conversation `c` appears in, with 1-based rank in list order.
+///
+/// RRF is scale-free, so BM25 and cosine never mix numerically — a strong
+/// semantic hit outranks a weak lexical tail instead of being appended
+/// after it. Results sort by fused score descending; ties keep lexical
+/// order, then semantic order. A conversation present in both lists emits
+/// its lexical record (keeps the snippet and `match_type`). Each record's
+/// `rank` is left untouched (negative BM25 or cosine): fusion changes
+/// order only, so the sidebar's "% similar" stays correct.
 pub fn merge_semantic_results(
     lexical: Vec<SearchResult>,
     semantic: Vec<SearchResult>,
 ) -> Vec<SearchResult> {
-    let mut seen_conv_ids: std::collections::HashSet<String> =
-        lexical.iter().map(|r| r.conversation_id.clone()).collect();
-
-    let mut result = lexical;
-    for hit in semantic {
-        if seen_conv_ids.insert(hit.conversation_id.clone()) {
-            result.push(hit);
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    for list in [&lexical, &semantic] {
+        for (index, hit) in list.iter().enumerate() {
+            *scores.entry(hit.conversation_id.clone()).or_default() +=
+                1.0 / (RRF_K + index + 1) as f64;
         }
     }
-    result
+
+    // Lexical records first, then semantic-only ones: that order plus a
+    // stable sort yields the documented tie-break for free.
+    let lexical_ids: HashSet<String> = lexical.iter().map(|r| r.conversation_id.clone()).collect();
+    let mut merged = lexical;
+    merged.extend(
+        semantic
+            .into_iter()
+            .filter(|r| !lexical_ids.contains(&r.conversation_id)),
+    );
+    merged.sort_by(|a, b| {
+        let score = |r: &SearchResult| scores.get(&r.conversation_id).copied();
+        score(b)
+            .partial_cmp(&score(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    merged
 }
 
 /// Branch-aware delete of messages after a sort_order threshold.
@@ -1172,34 +1199,72 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_semantic_results_fills_gaps() {
+    fn test_merge_semantic_results_fuses_ranks() {
         let lexical = vec![
             make_result("conv-1", "message", -2.5),
             make_result("conv-2", "title", 0.0),
         ];
         let semantic = vec![
             make_result("conv-3", "semantic", 0.81),
-            make_result("conv-1", "semantic", 0.7), // already covered by FTS
+            make_result("conv-1", "semantic", 0.7), // also covered by FTS
         ];
 
         let merged = merge_semantic_results(lexical, semantic);
-        assert_eq!(
-            merged.len(),
-            3,
-            "semantic only adds uncovered conversations"
-        );
-        assert_eq!(merged[0].conversation_id, "conv-1", "FTS order preserved");
-        assert_eq!(merged[1].conversation_id, "conv-2");
-        assert_eq!(merged[2].conversation_id, "conv-3");
-        assert_eq!(merged[2].match_type, "semantic");
+        let order: Vec<&str> = merged.iter().map(|r| r.conversation_id.as_str()).collect();
+        // conv-1: 1/61 + 1/62; conv-3: 1/61; conv-2: 1/62.
+        assert_eq!(order, ["conv-1", "conv-3", "conv-2"]);
+        assert_eq!(merged.len(), 3, "a conversation appears once");
+
+        // The lexical record wins for a conversation in both lists; every
+        // record keeps its own rank and match_type.
+        assert_eq!(merged[0].match_type, "message");
+        assert_eq!(merged[0].rank, -2.5);
+        assert_eq!(merged[1].match_type, "semantic");
+        assert_eq!(merged[1].rank, 0.81);
+        assert_eq!(merged[2].match_type, "title");
+        assert_eq!(merged[2].rank, 0.0);
     }
 
     #[test]
-    fn test_merge_semantic_results_empty_lexical() {
-        let semantic = vec![make_result("conv-9", "semantic", 0.9)];
-        let merged = merge_semantic_results(Vec::new(), semantic);
-        assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].conversation_id, "conv-9");
+    fn test_merge_semantic_results_strong_semantic_hit_outranks_weak_lexical_tail() {
+        let lexical: Vec<SearchResult> = (1..=10)
+            .map(|i| make_result(&format!("lex-{i}"), "message", -8.0 + i as f64))
+            .collect();
+        let semantic = vec![
+            make_result("sem-1", "semantic", 0.95),
+            make_result("sem-2", "semantic", 0.4),
+        ];
+
+        let merged = merge_semantic_results(lexical, semantic);
+        // 1/61 ties with lex-1, which is earlier in the lexical list and
+        // therefore wins the tie; sem-1 then beats lex-2 (1/62).
+        assert_eq!(merged[0].conversation_id, "lex-1");
+        assert_eq!(merged[1].conversation_id, "sem-1");
+        assert_eq!(merged[2].conversation_id, "lex-2");
+        // 1/62 ties with lex-2, which comes first; sem-2 lands right after.
+        assert_eq!(merged[3].conversation_id, "sem-2");
+        assert_eq!(merged[4].conversation_id, "lex-3");
+    }
+
+    #[test]
+    fn test_merge_semantic_results_single_leg_preserves_order() {
+        let lexical: Vec<SearchResult> = (1..=5)
+            .map(|i| make_result(&format!("lex-{i}"), "message", -(i as f64)))
+            .collect();
+        let order: Vec<String> = merge_semantic_results(lexical.clone(), Vec::new())
+            .into_iter()
+            .map(|r| r.conversation_id)
+            .collect();
+        assert_eq!(order, ["lex-1", "lex-2", "lex-3", "lex-4", "lex-5"]);
+
+        let semantic: Vec<SearchResult> = (1..=5)
+            .map(|i| make_result(&format!("sem-{i}"), "semantic", 1.0 - i as f64 / 10.0))
+            .collect();
+        let order: Vec<String> = merge_semantic_results(Vec::new(), semantic.clone())
+            .into_iter()
+            .map(|r| r.conversation_id)
+            .collect();
+        assert_eq!(order, ["sem-1", "sem-2", "sem-3", "sem-4", "sem-5"]);
     }
 
     #[test]

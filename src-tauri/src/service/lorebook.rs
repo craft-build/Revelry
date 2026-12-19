@@ -509,7 +509,6 @@ mod tests {
     use super::*;
     use crate::domain::conversation::Message as DomainMessage;
     use crate::domain::lorebook::{LorebookActivation, LorebookPosition};
-    use jiff::Timestamp;
 
     fn make_test_entry(name: &str, keys: Vec<&str>, content: &str) -> LorebookEntry {
         let mut entry = LorebookEntry::new("lorebook-1".to_string());
@@ -1175,7 +1174,7 @@ mod tests {
 
     #[test]
     fn test_inject_at_depth() {
-        let mut entry = make_test_entry_with_details(
+        let entry = make_test_entry_with_details(
             "Lore",
             vec!["kw"],
             "Lore injection",
@@ -1629,5 +1628,301 @@ mod tests {
         let shallow = build_scan_texts(&messages, 1);
         assert!(shallow.all.contains("well met"));
         assert!(!shallow.all.contains("hello there"));
+    }
+
+    // ── Activation eval (fixture: tests/fixtures/lorebook_activation_eval.json) ──
+
+    const EVAL_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/lorebook_activation_eval.json"
+    );
+    /// Every scene fits inside one scan window.
+    const EVAL_SCAN_DEPTH: i32 = 8;
+    const EVAL_RECURSION_DEPTH: i32 = 2;
+    /// Large enough that budget enforcement never drops an entry.
+    const EVAL_TOKEN_BUDGET: i64 = 100_000;
+    /// Ground-truth bar for the opt-in local-model run.
+    const EVAL_MIN_F1: f32 = 0.80;
+
+    #[derive(serde::Deserialize)]
+    struct EvalEntry {
+        id: String,
+        keys: Vec<String>,
+        mode: LorebookActivationMode,
+        #[serde(default)]
+        threshold: Option<f32>,
+        activation: LorebookActivation,
+        content: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct EvalScene {
+        id: String,
+        #[serde(default)]
+        name: String,
+        messages: Vec<serde_json::Value>,
+        expect_keyword: Vec<String>,
+        expect_semantic: Vec<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct EvalFixture {
+        entries: Vec<EvalEntry>,
+        scenes: Vec<EvalScene>,
+    }
+
+    fn eval_fixture() -> EvalFixture {
+        let raw = std::fs::read_to_string(EVAL_FIXTURE).expect("eval fixture is readable");
+        serde_json::from_str(&raw).expect("eval fixture is well formed")
+    }
+
+    fn eval_entries(fixture: &EvalFixture) -> Vec<LorebookEntry> {
+        fixture
+            .entries
+            .iter()
+            .map(|spec| {
+                let mut entry = LorebookEntry::new("eval-lorebook".to_string());
+                entry.id = spec.id.clone();
+                entry.keys = spec.keys.clone();
+                entry.content = spec.content.clone();
+                entry.activation_mode = spec.mode;
+                entry.activation_state = spec.activation;
+                entry.semantic_threshold = spec.threshold.unwrap_or(0.6);
+                entry
+            })
+            .collect()
+    }
+
+    fn eval_messages(scene: &EvalScene) -> Vec<DomainMessage> {
+        scene
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(index, m)| {
+                DomainMessage::with_order(
+                    format!("conv-{}", scene.id),
+                    serde_json::from_value(m["role"].clone()).expect("valid role"),
+                    m["content"].as_str().unwrap_or_default().to_string(),
+                    index as i32,
+                )
+            })
+            .collect()
+    }
+
+    fn activated_ids(
+        entries: &[LorebookEntry],
+        messages: &[DomainMessage],
+        semantic: Option<&SemanticContext>,
+    ) -> Vec<String> {
+        let mut ids: Vec<String> = activate_lorebook_entries(
+            entries,
+            messages,
+            EVAL_SCAN_DEPTH,
+            EVAL_RECURSION_DEPTH,
+            EVAL_TOKEN_BUDGET,
+            &token_service(),
+            semantic,
+        )
+        .into_iter()
+        .map(|activated| activated.entry.id)
+        .collect();
+        ids.sort();
+        ids
+    }
+
+    fn sorted(mut ids: Vec<String>) -> Vec<String> {
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn lorebook_eval_fixture_is_well_formed_and_keyword_leg_matches() {
+        let fixture = eval_fixture();
+        let known: std::collections::HashSet<&str> =
+            fixture.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(known.len(), fixture.entries.len(), "entry ids are unique");
+        assert!(fixture.entries.len() >= 12 && fixture.scenes.len() >= 14);
+
+        for entry in &fixture.entries {
+            assert_ne!(
+                entry.activation,
+                LorebookActivation::Always,
+                "{}: always-entries fire trivially",
+                entry.id
+            );
+            match entry.mode {
+                LorebookActivationMode::Keyword => {}
+                LorebookActivationMode::Semantic | LorebookActivationMode::Hybrid => {
+                    let threshold = entry.threshold.expect("semantic entries pin a threshold");
+                    assert!(
+                        (0.5..=0.7).contains(&threshold),
+                        "{}: {threshold}",
+                        entry.id
+                    );
+                }
+            }
+        }
+
+        let entries = eval_entries(&fixture);
+        let mut covered: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for scene in &fixture.scenes {
+            for id in scene
+                .expect_keyword
+                .iter()
+                .chain(scene.expect_semantic.iter())
+            {
+                assert!(
+                    known.contains(id.as_str()),
+                    "{}: unknown entry {id}",
+                    scene.id
+                );
+            }
+            covered.extend(scene.expect_semantic.iter().cloned());
+            let messages = eval_messages(scene);
+            assert!(
+                messages.len() <= EVAL_SCAN_DEPTH as usize,
+                "{}: scene must fit one scan window",
+                scene.id
+            );
+            let got = activated_ids(&entries, &messages, None);
+            assert_eq!(
+                got,
+                sorted(scene.expect_keyword.clone()),
+                "{}: keyword leg",
+                scene.id
+            );
+        }
+        for entry in &fixture.entries {
+            assert!(
+                covered.contains(&entry.id),
+                "{}: no scene expects this entry with embeddings",
+                entry.id
+            );
+        }
+    }
+
+    /// Opt-in: downloads/loads bge-small-en-v1.5 and scores the fixture.
+    /// Run with `cargo test -- --ignored lorebook_activation_eval --nocapture`.
+    #[tokio::test]
+    #[ignore = "downloads an ONNX model and runs local inference"]
+    async fn lorebook_activation_eval_with_local_model() {
+        use crate::ai::embeddings::EmbeddingRuntime;
+
+        let fixture = eval_fixture();
+        let entries = eval_entries(&fixture);
+        let runtime = EmbeddingRuntime::new();
+        let loaded = runtime
+            .build_local("bge-small-en-v1.5")
+            .await
+            .expect("local model loads");
+
+        // Documents (entries) are embedded bare; the scan window is a query.
+        let mut vectors = HashMap::new();
+        for entry in &entries {
+            vectors.insert(
+                entry.id.clone(),
+                loaded.embedder.embed_text(&entry.content).await.unwrap(),
+            );
+        }
+        let mut queries = HashMap::new();
+        for scene in &fixture.scenes {
+            let texts = build_scan_texts(&eval_messages(scene), EVAL_SCAN_DEPTH);
+            let query = loaded.embed_query(&texts.all).await.unwrap();
+            queries.insert(scene.id.clone(), query);
+        }
+
+        fn metrics(tp: usize, false_neg: usize, false_pos: usize) -> (f32, f32, f32) {
+            let precision = tp as f32 / (tp + false_pos).max(1) as f32;
+            let recall = tp as f32 / (tp + false_neg).max(1) as f32;
+            let f1 = if precision + recall == 0.0 {
+                0.0
+            } else {
+                2.0 * precision * recall / (precision + recall)
+            };
+            (precision, recall, f1)
+        }
+
+        let score = |entries: &[LorebookEntry]| -> (usize, usize, usize, Vec<String>) {
+            let (mut tp, mut false_neg, mut false_pos) = (0, 0, 0);
+            let mut report = Vec::new();
+            for scene in &fixture.scenes {
+                let ctx = SemanticContext {
+                    query_all: queries[&scene.id].clone(),
+                    query_character_only: None,
+                    query_user_only: None,
+                    vectors: vectors.clone(),
+                };
+                let got = activated_ids(entries, &eval_messages(scene), Some(&ctx));
+                let expected: std::collections::HashSet<&String> =
+                    scene.expect_semantic.iter().collect();
+                let got_set: std::collections::HashSet<&String> = got.iter().collect();
+                let missed: Vec<String> = expected
+                    .difference(&got_set)
+                    .map(|id| {
+                        let similarity =
+                            cosine_similarity(&vectors[id.as_str()], &queries[&scene.id]);
+                        format!("{id} ({similarity:.2})")
+                    })
+                    .collect();
+                let extra: Vec<String> = got_set
+                    .difference(&expected)
+                    .map(|id| {
+                        let similarity =
+                            cosine_similarity(&vectors[id.as_str()], &queries[&scene.id]);
+                        format!("{id} ({similarity:.2})")
+                    })
+                    .collect();
+                tp += expected.intersection(&got_set).count();
+                false_neg += missed.len();
+                false_pos += extra.len();
+                if !missed.is_empty() || !extra.is_empty() {
+                    report.push(format!(
+                        "  {} ({}): missed [{}] extra [{}]",
+                        scene.id,
+                        scene.name,
+                        missed.join(", "),
+                        extra.join(", ")
+                    ));
+                }
+            }
+            (tp, false_neg, false_pos, report)
+        };
+
+        let (tp, false_neg, false_pos, report) = score(&entries);
+        let (precision, recall, f1) = metrics(tp, false_neg, false_pos);
+        println!(
+            "\nLorebook activation eval — bge-small-en-v1.5 ({} scenes)",
+            fixture.scenes.len()
+        );
+        for line in &report {
+            println!("{line}");
+        }
+        println!(
+            "default thresholds: TP {tp} FN {false_neg} FP {false_pos} · precision {precision:.2} recall {recall:.2} F1 {f1:.2}"
+        );
+
+        // Sweep a uniform threshold to justify (or adjust) the 0.6 default.
+        println!("\nthreshold sweep (uniform across semantic/hybrid entries):");
+        let mut step: f32 = 0.40;
+        while step <= 0.8001 {
+            let swept: Vec<LorebookEntry> = entries
+                .iter()
+                .cloned()
+                .map(|mut e| {
+                    if e.activation_mode != LorebookActivationMode::Keyword {
+                        e.semantic_threshold = (step * 100.0).round() / 100.0;
+                    }
+                    e
+                })
+                .collect();
+            let (tp, false_neg, false_pos, _) = score(&swept);
+            let (precision, recall, f1) = metrics(tp, false_neg, false_pos);
+            println!(
+                "  {step:.2}  F1 {f1:.2}  (P {precision:.2} R {recall:.2})  FP {false_pos}  FN {false_neg}"
+            );
+            step += 0.05;
+        }
+
+        assert!(f1 >= EVAL_MIN_F1, "F1 {f1:.2} < {EVAL_MIN_F1}");
     }
 }

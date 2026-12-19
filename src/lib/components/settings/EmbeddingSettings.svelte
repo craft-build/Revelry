@@ -41,21 +41,29 @@
 	let rebuilding = $state(false);
 	let test_result = $state<{ dims: number; latency_ms: number } | null>(null);
 	let error = $state('');
+	/** Saved local model key is no longer in the registry (e.g. retired nomic). */
+	let local_model_unavailable = $state(false);
 
 	// Hydrate the draft from the saved config once.
 	$effect(() => {
 		const config = app.embedding_config;
+		local_model_unavailable = false;
 		if (config.source === 'remote') {
 			source = 'remote';
 			provider_id = config.providerId;
 			model = config.model;
 		} else if (config.source === 'local') {
 			source = 'local';
-			local_model = config.model;
+			if (LOCAL_EMBEDDING_MODELS.some((choice) => choice.key === config.model)) {
+				local_model = config.model;
+			} else {
+				local_model_unavailable = true;
+				local_model = LOCAL_EMBEDDING_MODELS[0].key;
+			}
 		} else {
 			source = 'none';
 		}
-		dirty = false;
+		dirty = local_model_unavailable;
 		test_result = null;
 		error = '';
 	});
@@ -115,6 +123,7 @@
 		try {
 			await app.saveEmbeddingConfig(config);
 			dirty = false;
+			local_model_unavailable = false;
 			return true;
 		} catch (err) {
 			error = err instanceof Error ? err.message : String(err);
@@ -273,6 +282,11 @@
 						{/each}
 					</select>
 				</label>
+				{#if local_model_unavailable}
+					<p class="text-xs text-(--color-warning)">
+						This local model is no longer available · pick another and save
+					</p>
+				{/if}
 				<p class="inline-flex items-start gap-1.5 text-xs text-(--color-subtle)">
 					<Download class="mt-0.5 size-3.5 shrink-0" />
 					Downloads on first use and runs entirely on this machine — nothing leaves your device.
@@ -334,32 +348,6 @@
 			<p class="mt-1 text-xs text-(--color-subtle)">
 				Messages and lorebook entries are embedded automatically as you chat and edit.
 			</p>
-
-			<div class="mt-4 flex items-start justify-between gap-3 border-t border-(--color-border) pt-3">
-				<div>
-					<p class="text-sm font-medium text-(--color-foreground)">Cross-conversation memory</p>
-					<p class="mt-0.5 text-xs text-(--color-subtle)">
-						Let characters recall moments from your other conversations with them, matched by
-						meaning. Injected only when this conversation's history outgrows its context window.
-					</p>
-				</div>
-				<button
-					type="button"
-					role="switch"
-					aria-checked={app.cross_conversation_memory}
-					aria-label="Cross-conversation memory"
-					onclick={() => app.toggleCrossConversationMemory()}
-					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors {app.cross_conversation_memory
-						? 'bg-(--color-accent)'
-						: 'bg-(--color-surface-hover)'}"
-				>
-					<span
-						class="pointer-events-none inline-block size-4 rounded-full bg-white shadow ring-0 transition-transform {app.cross_conversation_memory
-							? 'translate-x-4'
-							: 'translate-x-0'}"
-					></span>
-				</button>
-			</div>
 		{:else}
 			<p class="mt-3 text-sm text-(--color-muted)">
 				<span class="inline-flex items-center gap-1.5"
@@ -368,5 +356,33 @@
 				— the story summary memory still works using your chat provider.
 			</p>
 		{/if}
+
+		<!-- Works without embeddings: echoes need the index, the memory note does not. -->
+		<div class="mt-4 flex items-start justify-between gap-3 border-t border-(--color-border) pt-3">
+			<div>
+				<p class="text-sm font-medium text-(--color-foreground)">Cross-conversation memory</p>
+				<p class="mt-0.5 text-xs text-(--color-subtle)">
+					Keeps a consolidated memory for each character from your chats together and
+					carries it into new conversations — no embeddings needed. With embeddings on,
+					characters also recall moments from other chats by meaning.
+				</p>
+			</div>
+			<button
+				type="button"
+				role="switch"
+				aria-checked={app.cross_conversation_memory}
+				aria-label="Cross-conversation memory"
+				onclick={() => app.toggleCrossConversationMemory()}
+				class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors {app.cross_conversation_memory
+					? 'bg-(--color-accent)'
+					: 'bg-(--color-surface-hover)'}"
+			>
+				<span
+					class="pointer-events-none inline-block size-4 rounded-full bg-white shadow ring-0 transition-transform {app.cross_conversation_memory
+						? 'translate-x-4'
+						: 'translate-x-0'}"
+				></span>
+			</button>
+		</div>
 	</div>
 </div>

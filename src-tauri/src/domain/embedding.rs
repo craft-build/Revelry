@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 /// - `Remote` references an existing ProviderConfig (API key stays in the
 ///   keyring); OpenAI-compatible providers cover aggregators like Synthetic
 ///   (custom_openai_compatible + a model such as nomic-embed-text-v1.5).
-/// - `Local` runs a fastembed model on-device (opt-in; the model downloads on
-///   first use).
+/// - `Local` runs a pinned ONNX model on-device through Animist's tract
+///   backend (opt-in; weights download on first use). Keys come from
+///   `ai::embeddings::local::LOCAL_MODELS`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "source",
@@ -51,7 +52,8 @@ pub struct EmbeddingStatus {
     pub source: String,
     /// Stable identity of the embedding space, e.g.
     /// "remote:custom_openai_compatible:nomic-embed-text-v1.5" or
-    /// "local:nomic-embed-text-v1.5". Empty when not configured.
+    /// "local:animist-0.10/bge-small-en-v1.5@5c38ec7" (runtime + pinned
+    /// weights revision). Empty when not configured.
     pub model_key: String,
     /// Rows indexed for the current model_key, grouped by namespace.
     pub counts: Vec<EmbeddingNamespaceCount>,

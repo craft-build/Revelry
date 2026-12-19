@@ -5,6 +5,7 @@
 	import AppHeader from '$lib/components/layout/AppHeader.svelte';
 	import ConversationSidebar from '$lib/components/layout/ConversationSidebar.svelte';
 	import MemoryPromptDialog from '$lib/components/chat/MemoryPromptDialog.svelte';
+	import CharacterMemoryDialog from '$lib/components/chat/CharacterMemoryDialog.svelte';
 	import { ToastContainer } from '$lib/components/ui';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
@@ -149,5 +150,6 @@
 		</div>
 		<ToastContainer />
 		<MemoryPromptDialog />
+		<CharacterMemoryDialog />
 	{/if}
 </div>

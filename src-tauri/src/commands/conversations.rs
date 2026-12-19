@@ -276,9 +276,9 @@ pub async fn search_messages(
         .map_err(|e| format!("DB worker dropped: {}", e))?
         .map_err(|e| e.to_string())?;
 
-    // Semantic pass (Phase 4): embed the query, cosine over every indexed
-    // message, and merge in conversations the lexical pass missed. Every
-    // step fails open — errors degrade to plain FTS5 results.
+    // Semantic pass: embed the query, cosine over every indexed message, and
+    // fuse the conversation-ranked hits with the lexical list by reciprocal
+    // rank. Every step fails open — errors degrade to plain FTS5 results.
     if !semantic.unwrap_or(false) {
         return Ok(lexical);
     }
@@ -295,7 +295,7 @@ pub async fn search_messages(
     ))
 }
 
-/// Maximum semantic hits merged into a search result set.
+/// Conversations returned by the semantic leg (one best message each).
 const SEMANTIC_SEARCH_LIMIT: usize = 20;
 
 /// Pure-lexical fallback snippet length for semantic hits (no <mark>
@@ -329,20 +329,33 @@ async fn semantic_message_search(
     .await
     .map_err(|e| e.to_string())?;
 
-    // Rank all indexed messages by cosine, keep the top hits.
-    let mut scored: Vec<(f64, String)> = vectors
+    // Rank all indexed messages by cosine. The leg ranks *conversations*,
+    // not messages: each conversation keeps only its best message (the
+    // namespace is `messages:<conversation id>`), so one long chat cannot
+    // crowd the list before truncation.
+    let mut scored: Vec<(f64, String, String)> = vectors
         .into_iter()
-        .map(|(_namespace, record)| {
+        .map(|(namespace, record)| {
+            let conversation_id = namespace
+                .strip_prefix("messages:")
+                .map(str::to_string)
+                .unwrap_or(namespace);
             (
                 cosine_similarity(&query_vector, &record.vector) as f64,
                 record.ref_id,
+                conversation_id,
             )
         })
         .collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut seen_conversations = std::collections::HashSet::new();
+    scored.retain(|(_, _, conversation_id)| seen_conversations.insert(conversation_id.clone()));
     scored.truncate(SEMANTIC_SEARCH_LIMIT);
 
-    let ids: Vec<String> = scored.iter().map(|(_, id)| id.clone()).collect();
+    let ids: Vec<String> = scored
+        .iter()
+        .map(|(_, message_id, _)| message_id.clone())
+        .collect();
     let messages = db_call(&sender, |reply| DbCommand::LoadMessagesWithConversation {
         ids,
         reply,
@@ -351,7 +364,7 @@ async fn semantic_message_search(
     .map_err(|e| e.to_string())?;
 
     let mut hits = Vec::new();
-    for (similarity, message_id) in &scored {
+    for (similarity, message_id, _) in &scored {
         let Some((message, title, character_id)) = messages
             .iter()
             .find(|(m, _, _)| &m.id == message_id)

@@ -34,7 +34,7 @@ tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros"] }
 tracing = "0.1"
 keyring = "4.2"
 keyring-core = "1"
-animist = "0.10"
+animist = { version = "0.10", features = ["tract", "tract-metal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tiktoken-rs = "0.12"
 png = "0.18"
