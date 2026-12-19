@@ -24,8 +24,8 @@ If a gateway needs provider-specific behavior, use its native Animist provider.
 
 Z.AI Coding Plan is not the pay-as-you-go endpoint. Check subscription
 eligibility for Revelry. Without catalog metadata its model list is empty;
-enter model IDs manually. Required thinking models need explicit thinking
-configuration, which Revelry does not currently expose.
+enter model IDs manually and mark reasoning-capable models on their entry so
+the reasoning level can be applied (see below).
 
 Animist's optional Bedrock integration is not enabled: Revelry's existing
 provider configuration supports keychain API keys, not AWS credential chains,
@@ -114,6 +114,48 @@ reported output usage is used when available.
 
 The Tauri event names and payload fields are unchanged. Animist output-limit
 stops map to the existing `length` metadata value.
+
+## Reasoning level
+
+Animist 0.10 validates `RequestOptions.thinking` against the model's reported
+capability (`ModelInfo.features.thinking`) and rejects unsupported efforts,
+`off` on required-thinking models, and budgets on budget-less providers.
+Revelry owns that `ModelInfo`: `stream_completion` builds it from the
+`ProviderModelEntry.thinking` capability instead of Animist's default, which
+reads every model as "no reasoning".
+
+Capability comes from three places. Anthropic (`/v1/models`) and oMLX (status
+extension) report it in their own listings, and `list_provider_models` keeps
+it on the entry. For OpenAI, Z.AI, Synthetic, and compatible endpoints on a
+known host (OpenRouter, DeepSeek, Groq, xAI, Mistral, Perplexity), it comes
+from the **models.dev catalog** — the same source Craft uses. `ai/catalog.rs`
+fetches it once a day (20s budget), caches the normalized document under the
+platform cache dir (`com.revelry.desktop/models-dev-catalog.json`), serves a
+stale copy when the refresh fails, and degrades to an empty catalog offline.
+`build_provider` hands each Animist provider its catalog slice, which Animist
+merges into `list_models()` by exact model ID. Z.AI has no model listing of its
+own — its list _is_ the catalog slice. models.dev has no entries for Ollama,
+llama.cpp, or oMLX, so local models stay manual: the user sets reasoning per
+model in the provider editor (default efforts low/medium/high, which every
+provider accepts). Unknown compatible hosts are deliberately left alone so
+the default level sends no `reasoning_effort` field a proxy might reject.
+
+Entries saved before the catalog was consulted are enriched in place:
+`get_providers(wait_for_catalog)` and `AiService::model_capability` fill in
+`thinking` from the catalog without overwriting anything the user or a
+listing set. Hydration never waits on the catalog; `lib.rs` warms it at
+startup, and the Generation panel re-reads providers on mount with a bounded
+wait.
+
+The request level resolves per turn in `commands/chat.rs`: conversation
+override → model default → `off`, then clamped by `domain::thinking::resolve_thinking_level`
+so a turn never fails over an unsupported effort. The clamp is mirrored in
+`src/lib/utils/thinking.ts` so the Generation panel can show the level that
+will actually be sent. Reasoning text is streamed as `thinking` chunks for an
+activity indicator, counted with tiktoken, and reported on `complete` as
+`thinking: { level, reasoningTokens, note }`; it is never persisted in the
+message. Character generation, story summaries, and memory consolidation send
+`off` explicitly.
 
 Automated tests use local HTTP fixtures, not paid inference. Live provider
 accounts, subscription eligibility, local model downloads, and packaged desktop

@@ -2,7 +2,7 @@ use tauri::State;
 
 use crate::ai::embeddings::{spawn_delete_embedding, spawn_embed_message, EmbeddingRuntime};
 use crate::db::{DbCommand, DbWorker};
-use crate::domain::{Conversation, Message, MessageBranch, SearchResult};
+use crate::domain::{Conversation, Message, MessageBranch, SearchResult, ThinkingLevel};
 
 #[tauri::command]
 pub async fn get_conversations(db: State<'_, DbWorker>) -> Result<Vec<Conversation>, String> {
@@ -394,18 +394,22 @@ async fn semantic_message_search(
     Ok(hits)
 }
 
+/// Updates a conversation's generation settings (preset, response length,
+/// reasoning level). `thinking_level: null` means "use the model's default".
 #[tauri::command]
 pub async fn update_conversation_generation(
     db: State<'_, DbWorker>,
     conversation_id: String,
     generation_preset_id: Option<String>,
     override_max_tokens: Option<i64>,
+    thinking_level: Option<ThinkingLevel>,
 ) -> Result<(), String> {
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     db.send(DbCommand::UpdateConversationGeneration {
         conversation_id,
         generation_preset_id,
         override_max_tokens,
+        thinking_level,
         reply: reply_tx,
     })
     .map_err(|e| e.to_string())?;

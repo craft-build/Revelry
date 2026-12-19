@@ -18,6 +18,7 @@ use crate::domain::lorebook::{Lorebook, LorebookEntry};
 use crate::domain::persona::Persona;
 use crate::domain::provider::ProviderConfig;
 use crate::domain::regex_script::RegexScript;
+use crate::domain::thinking::ThinkingLevel;
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -180,6 +181,7 @@ pub enum DbCommand {
         conversation_id: String,
         generation_preset_id: Option<String>,
         override_max_tokens: Option<i64>,
+        thinking_level: Option<ThinkingLevel>,
         reply: oneshot::Sender<anyhow::Result<()>>,
     },
 
@@ -591,6 +593,7 @@ impl DbWorker {
                 conversation_id,
                 generation_preset_id,
                 override_max_tokens,
+                thinking_level,
                 reply,
             } => {
                 let result = conversations::update_conversation_generation(
@@ -598,6 +601,7 @@ impl DbWorker {
                     &conversation_id,
                     generation_preset_id.as_deref(),
                     override_max_tokens,
+                    thinking_level,
                 );
                 let _ = reply.send(result);
             }

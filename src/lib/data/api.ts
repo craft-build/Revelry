@@ -28,6 +28,7 @@ import type {
   EmbeddingConfig,
   EmbeddingStatus,
   EmbeddingTestResult,
+  ThinkingLevel,
 } from "$lib/types";
 import { mockGenerateCharacter } from "$lib/data/mock";
 
@@ -149,15 +150,19 @@ export async function deletePreset(id: string): Promise<void> {
   return invoke<void>("delete_preset", { id });
 }
 
+/** Updates a conversation's generation settings. `thinkingLevel: null` means
+ *  "use the model's default reasoning level". */
 export async function updateConversationGeneration(
   conversationId: string,
   generationPresetId: string | null,
   overrideMaxTokens: number | null,
+  thinkingLevel: ThinkingLevel | null,
 ): Promise<void> {
   return invoke<void>("update_conversation_generation", {
     conversationId,
     generationPresetId,
     overrideMaxTokens,
+    thinkingLevel,
   });
 }
 
@@ -258,8 +263,12 @@ export async function testLorebookKeywords(
 
 // ── Providers ───────────────────────────────────────────────────────────────
 
-export async function getProviders(): Promise<Provider[]> {
-  return invoke<Provider[]>("get_providers");
+/** Lists providers. `waitForCatalog` lets the backend wait (bounded) for the
+ *  models.dev catalog so model entries carry their reported reasoning capability. */
+export async function getProviders(
+  waitForCatalog = false,
+): Promise<Provider[]> {
+  return invoke<Provider[]>("get_providers", { waitForCatalog });
 }
 
 export async function saveProvider(provider: Provider): Promise<Provider> {

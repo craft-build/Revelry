@@ -128,6 +128,14 @@ pub fn run() {
             commands::generate::generate_character,
             commands::generate::stop_character_generation,
         ])
+        .setup(|_| {
+            // Warm the models.dev catalog so reasoning capability is known
+            // before the first chat or model lookup needs it.
+            tauri::async_runtime::spawn(async {
+                ai::catalog::shared().await;
+            });
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

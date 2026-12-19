@@ -4,13 +4,22 @@
 	import { X, ExternalLink, Sun, Moon } from '@lucide/svelte';
 	import { Button, Input, Select } from '$lib/components/ui';
 	import { goto } from '$app/navigation';
+	import { onMount } from 'svelte';
 	import { getThemeCatalog } from '$lib/shiki.svelte';
+	import type { ThinkingLevel } from '$lib/types';
+	import { resolveThinkingLevel, thinkingLabel, thinkingOptions } from '$lib/utils/thinking';
 
 	let localOverride = $state<string>(
 		app.active_conversation?.override_max_tokens?.toString() ?? ''
 	);
 
 	let isUpdating = $state(false);
+
+	// Hydration usually beats the models.dev catalog load; re-read providers so
+	// reported reasoning capability shows up for models saved before it.
+	onMount(() => {
+	  if (app.active_thinking_capability === undefined) void app.refreshProviders();
+	});
 
 	const catalog = getThemeCatalog();
 	const darkCodeThemes = catalog.filter((t) => t.type === 'dark');
@@ -68,6 +77,37 @@
 			.catch((err) => console.error('Failed to clear max tokens:', err))
 			.finally(() => (isUpdating = false));
 	}
+
+	function handleThinkingChange(e: Event) {
+		const value = (e.target as HTMLSelectElement).value;
+		isUpdating = true;
+		app.updateConversationGeneration(
+			app.active_conversation?.generation_preset_id ?? null,
+			app.active_conversation?.override_max_tokens ?? null,
+			value ? (value as ThinkingLevel) : null
+		)
+			.catch((err) => console.error('Failed to update thinking level:', err))
+			.finally(() => (isUpdating = false));
+	}
+
+	const thinking_capability = $derived(app.active_thinking_capability);
+	const thinking_supported = $derived(thinking_capability?.supported === true);
+	const thinking_options = $derived(thinkingOptions(thinking_capability));
+	const model_default_label = $derived(
+		thinking_supported && thinking_capability
+			? `Model default (${thinkingLabel(resolveThinkingLevel(thinking_capability.default, thinking_capability).level)})`
+			: 'Model default (off)'
+	);
+	const thinking_hint = $derived.by(() => {
+		if (!thinking_supported) {
+			return "This model doesn't report reasoning support. Set it on the model under Settings → Providers if it can reason.";
+		}
+		const effective = app.effective_thinking;
+		if (effective.note) return effective.note;
+		if (effective.level === 'off') return 'Reasoning is off for this model.';
+		if (effective.level === 'adaptive') return 'The model decides how much to reason.';
+		return `Reasoning at ${thinkingLabel(effective.level)}. Slower, more deliberate replies.`;
+	});
 </script>
 
 <aside
@@ -143,6 +183,35 @@
 						No length instruction set — AI decides response length.
 					{/if}
 				</p>
+			</div>
+
+			<!-- Reasoning level -->
+			<div>
+			  <label
+			    for="thinking-select"
+			    class="mb-1.5 block text-xs font-medium text-(--color-muted)"
+			  >
+			    Thinking
+			  </label>
+			  {#if thinking_supported}
+			    <select
+			      id="thinking-select"
+			      class="w-full rounded-(--radius-md) border border-(--color-border) bg-(--color-surface-input) px-3 py-2 text-sm text-(--color-foreground) outline-none focus:border-(--color-accent)"
+			      value={app.active_conversation?.thinking_level ?? ''}
+			      onchange={handleThinkingChange}
+			      disabled={isUpdating}
+			    >
+			      <option value="">{model_default_label}</option>
+			      {#each thinking_options as level (level)}
+			        <option value={level}>{thinkingLabel(level)}</option>
+			      {/each}
+			    </select>
+			  {:else}
+			    <p class="rounded-(--radius-md) border border-(--color-border) bg-(--color-surface-input) px-3 py-2 text-sm text-(--color-muted)">
+			      Off
+			    </p>
+			  {/if}
+			  <p class="mt-1 text-[11px] text-(--color-subtle)">{thinking_hint}</p>
 			</div>
 
 			<!-- Active preset info -->

@@ -1,5 +1,6 @@
 //! AI service: streaming chat, character generation, embeddings, model listing.
 
+pub(crate) mod catalog;
 mod chat;
 pub(crate) mod dream;
 pub(crate) mod embeddings;
@@ -19,7 +20,7 @@ pub use chat::PostStreamHook;
 pub use message::PromptMessage;
 pub use types::{
     BudgetInfo, GenerateCharacterChunk, GeneratedCharacterData, GenerationParams, MemoryInfo,
-    MessagePersistence, StreamChunk,
+    MessagePersistence, StreamChunk, ThinkingInfo, ThinkingRequest,
 };
 
 pub struct AiService;

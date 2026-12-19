@@ -13,12 +13,13 @@ use crate::ai::summary::{
 };
 use crate::ai::{
     dream, AiService, BudgetInfo, GenerationParams, MemoryInfo, MessagePersistence, PostStreamHook,
-    StreamChunk,
+    StreamChunk, ThinkingRequest,
 };
 use crate::db::{DbCommand, DbWorker};
 use crate::domain::conversation::{Message as DomainMessage, MessageBranch, MessageRole};
 use crate::domain::lorebook::LorebookActivationDetail;
 use crate::domain::regex_script::RegexScript;
+use crate::domain::thinking::resolve_thinking_level;
 use crate::error::AppError;
 use crate::service::lorebook::{build_scan_texts, SemanticContext};
 use crate::service::prompt::{MemoryInput, PromptEngine};
@@ -57,6 +58,8 @@ struct ChatContext {
     /// Memory-layer inputs (rolling summary + recall vectors). Summary may
     /// be empty; vectors empty when embeddings are off.
     memory: MemoryInput,
+    /// Reasoning level for this turn, resolved against the active model.
+    thinking: ThinkingRequest,
 }
 
 /// Resolves generation parameters from provider defaults → preset → per-conversation override.
@@ -370,15 +373,29 @@ async fn load_chat_context(
     // 13. Memory-layer inputs (summary + recall vectors).
     let memory = build_memory_input(runtime, &db.sender(), &conversation, &messages).await;
 
+    // 14. Reasoning level: conversation override → model default → Off, clamped
+    // to what the model reports so a turn never fails over an unsupported effort.
+    let active_model_name = conversation
+        .model_name
+        .as_deref()
+        .unwrap_or(&provider.model_name)
+        .to_string();
+    let capability = AiService::model_capability(&provider, &active_model_name).await;
+    let requested = conversation
+        .thinking_level
+        .or_else(|| capability.as_ref().map(|c| c.default));
+    let resolved = resolve_thinking_level(requested, capability.as_ref());
+    let thinking = ThinkingRequest {
+        capability,
+        level: resolved.level,
+        note: resolved.note,
+    };
+
     Ok(Some(ChatContext {
         character,
         persona,
         provider: provider.clone(),
-        active_model_name: conversation
-            .model_name
-            .as_deref()
-            .unwrap_or(&provider.model_name)
-            .to_string(),
+        active_model_name,
         messages,
         api_key,
         lorebook_entries,
@@ -388,6 +405,7 @@ async fn load_chat_context(
         override_max_tokens: conversation.override_max_tokens,
         semantic,
         memory,
+        thinking,
     }))
 }
 
@@ -1106,6 +1124,7 @@ pub async fn start_chat(
     let mut provider_config = ctx.provider.clone();
     provider_config.model_name = ctx.active_model_name.clone();
     let api_key = ctx.api_key.clone();
+    let thinking = ctx.thinking.clone();
     let on_complete = make_post_stream_hook(
         &db,
         &runtime,
@@ -1131,6 +1150,7 @@ pub async fn start_chat(
             lorebook_details,
             Some(persistence),
             Some(on_complete),
+            thinking,
         );
     });
 
@@ -1313,6 +1333,7 @@ pub async fn regenerate(
     let mut provider_config = ctx.provider.clone();
     provider_config.model_name = ctx.active_model_name.clone();
     let api_key = ctx.api_key.clone();
+    let thinking = ctx.thinking.clone();
     let on_complete = make_post_stream_hook(
         &db,
         &runtime,
@@ -1338,6 +1359,7 @@ pub async fn regenerate(
             lorebook_details,
             Some(persistence),
             Some(on_complete),
+            thinking,
         );
     });
 
@@ -1487,6 +1509,7 @@ pub async fn edit_and_resend(
     let mut provider_config = ctx.provider.clone();
     provider_config.model_name = ctx.active_model_name.clone();
     let api_key = ctx.api_key.clone();
+    let thinking = ctx.thinking.clone();
     let on_complete = make_post_stream_hook(
         &db,
         &runtime,
@@ -1512,6 +1535,7 @@ pub async fn edit_and_resend(
             lorebook_details,
             Some(persistence),
             Some(on_complete),
+            thinking,
         );
     });
 

@@ -2,6 +2,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::thinking::ModelThinking;
+
 /// Supported AI provider types.
 /// Legacy variants remain deserializable so upgrades never strand saved data.
 /// Note: We use explicit rename attributes instead of rename_all = "snake_case"
@@ -148,6 +150,9 @@ pub struct ProviderModelEntry {
     pub context_window_size: Option<i64>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Reasoning capability + default for this model. Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ModelThinking>,
 }
 
 fn default_enabled() -> bool {
@@ -215,6 +220,7 @@ impl ProviderConfig {
                 name: provider_type.default_model_name().to_string(),
                 context_window_size: None,
                 enabled: true,
+                thinking: None,
             }],
             context_window_size: None,
             provider_type,
@@ -312,7 +318,17 @@ mod tests {
         );
         assert_eq!(config.models[0].name, "gpt-4o-mini");
         assert!(config.models[0].enabled);
+        assert!(config.models[0].thinking.is_none());
         assert!(config.default_params.is_none());
+    }
+
+    #[test]
+    fn test_model_entry_thinking_is_optional_and_omitted_when_unknown() {
+        let legacy: ProviderModelEntry = serde_json::from_str(r#"{"name":"m","enabled":true}"#)
+            .expect("legacy model entries must still deserialize");
+        assert!(legacy.thinking.is_none());
+        let json = serde_json::to_value(&legacy).expect("serialize failed");
+        assert!(json.get("thinking").is_none());
     }
 
     #[test]

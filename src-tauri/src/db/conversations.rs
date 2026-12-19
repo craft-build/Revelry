@@ -3,6 +3,7 @@ use crate::db::models::{row_to_conversation, row_to_message, row_to_message_bran
 use crate::domain::conversation::{
     Conversation, Message, MessageBranch, MessageRole, SearchResult,
 };
+use crate::domain::thinking::ThinkingLevel;
 use anyhow::Result;
 use jiff::Timestamp;
 use rusqlite::{params, Connection};
@@ -24,8 +25,8 @@ pub fn start_conversation(conn: &Connection, character_id: &str) -> Result<Conve
     // Insert the conversation
     conn.prepare_cached(
         "INSERT INTO conversations (id, character_id, provider_id, model_name, creator_persona_id,
-         generation_preset_id, override_max_tokens, title, last_message_preview, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         generation_preset_id, override_max_tokens, thinking_level, title, last_message_preview, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?
     .execute(params![
         &conversation.id,
@@ -35,6 +36,7 @@ pub fn start_conversation(conn: &Connection, character_id: &str) -> Result<Conve
         &conversation.creator_persona_id,
         &conversation.generation_preset_id,
         &conversation.override_max_tokens,
+        conversation.thinking_level.map(|l| l.as_str()),
         &conversation.title,
         &conversation.last_message_preview,
         conversation.created_at.to_string(),
@@ -59,7 +61,7 @@ pub fn start_conversation(conn: &Connection, character_id: &str) -> Result<Conve
 pub fn load_conversations(conn: &Connection) -> Result<Vec<Conversation>> {
     let mut stmt = conn.prepare_cached(
         "SELECT id, character_id, provider_id, model_name, creator_persona_id, generation_preset_id,
-         override_max_tokens, title, last_message_preview, summary, summary_upto, created_at, updated_at
+         override_max_tokens, thinking_level, title, last_message_preview, summary, summary_upto, created_at, updated_at
          FROM conversations ORDER BY updated_at DESC",
     )?;
     let conversations = stmt.query_map([], row_to_conversation)?;
@@ -205,7 +207,7 @@ pub fn search_conversations(conn: &Connection, query: &str) -> Result<Vec<Conver
     let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
     let mut stmt = conn.prepare_cached(
         "SELECT id, character_id, provider_id, model_name, creator_persona_id, generation_preset_id,
-         override_max_tokens, title, last_message_preview, summary, summary_upto, created_at, updated_at
+         override_max_tokens, thinking_level, title, last_message_preview, summary, summary_upto, created_at, updated_at
          FROM conversations
          WHERE title LIKE ?1 ESCAPE '\\' OR last_message_preview LIKE ?1 ESCAPE '\\'
          ORDER BY updated_at DESC",
@@ -253,21 +255,24 @@ pub fn update_conversation_provider(
     Ok(())
 }
 
-/// Updates the generation_preset_id, override_max_tokens, and updated_at for a conversation.
-/// This is used by the generation settings panel in the chat view.
+/// Updates the generation_preset_id, override_max_tokens, thinking_level, and
+/// updated_at for a conversation. Used by the generation settings panel.
 pub fn update_conversation_generation(
     conn: &Connection,
     conversation_id: &str,
     generation_preset_id: Option<&str>,
     override_max_tokens: Option<i64>,
+    thinking_level: Option<ThinkingLevel>,
 ) -> Result<()> {
     let now = Timestamp::now();
     conn.prepare_cached(
-        "UPDATE conversations SET generation_preset_id = ?1, override_max_tokens = ?2, updated_at = ?3 WHERE id = ?4",
+        "UPDATE conversations SET generation_preset_id = ?1, override_max_tokens = ?2, thinking_level = ?3,
+         updated_at = ?4 WHERE id = ?5",
     )?
     .execute(params![
         generation_preset_id,
         override_max_tokens,
+        thinking_level.map(|l| l.as_str()),
         now.to_string(),
         conversation_id
     ])?;

@@ -142,12 +142,14 @@ src-tauri/src/
 │   ├── generation.rs       # GenerationPreset
 │   ├── lorebook.rs         # Lorebook, LorebookEntry, LorebookActivationDetail
 │   ├── embedding.rs        # EmbeddingConfig, EmbeddingStatus, EmbeddingTestResult
-│   └── regex_script.rs     # RegexScript
+│   ├── regex_script.rs     # RegexScript
+│   └── thinking.rs         # ThinkingLevel, ModelThinking, resolve_thinking_level (reasoning level + clamping)
 ├── ai/                     # AI service layer — LLM interaction
 │   ├── mod.rs              # AiService facade + re-exports
 │   ├── chat.rs             # stream_chat (+ PostStreamHook for post-stream maintenance)
 │   ├── generate.rs         # stream_generate_character
 │   ├── providers.rs        # Animist clients, prompt conversion, shared streaming
+│   ├── catalog.rs         # models.dev catalog (disk-cached): reasoning capability per provider/model
 │   ├── message.rs          # Application-owned PromptMessage (user/assistant/system)
 │   ├── model_list.rs       # Remote model listing / detection
 │   ├── embeddings.rs       # EmbeddingRuntime — remote/local embedders, index maintenance
@@ -335,8 +337,9 @@ src/
 │   │   └── mock.ts                  # Mock data for development
 │   ├── shiki.svelte.ts              # Shiki highlighter (code blocks in messages)
 │   └── utils/
-│       └── index.ts                 # cn(), formatRelativeTime(), conversationGroup(), estimateTokens(),
-│                                    # avatarInitials(), avatarTone(), resolveAvatarUrl(), parseSteering()
+│       ├── index.ts                 # cn(), formatRelativeTime(), conversationGroup(), estimateTokens(),
+│       │                            # avatarInitials(), avatarTone(), resolveAvatarUrl(), parseSteering()
+│       └── thinking.ts              # resolveThinkingLevel() (mirrors domain/thinking.rs), thinkingOptions(), labels
 └── routes/
     ├── +layout.svelte               # App shell + state hydration + F9 sidebar toggle listener
     ├── +layout.ts                   # SSR off (ssr=false, prerender=false)
@@ -464,35 +467,41 @@ Self-hosted woff2 in `static/fonts/`, declared with `@font-face` at the top of `
 
 #### Derived getters
 
-| Getter                           | Returns                      | Logic                                                              |
-| -------------------------------- | ---------------------------- | ------------------------------------------------------------------ |
-| `active_conversation`            | `Conversation \| undefined`  | Finds by `active_conversation_id`                                  |
-| `active_character`               | `CharacterCard \| undefined` | Character from active conversation                                 |
-| `active_persona`                 | `UserPersona \| undefined`   | Persona from active conversation (falls back to `default_persona`) |
-| `default_persona`                | `UserPersona \| undefined`   | First persona with `is_default: true`                              |
-| `filtered_characters`            | `CharacterCard[]`            | Characters filtered by search query                                |
-| `available_generation_providers` | `Provider[]`                 | Enabled, supported inference providers with a key when required    |
+| Getter                           | Returns                           | Logic                                                                        |
+| -------------------------------- | --------------------------------- | ---------------------------------------------------------------------------- |
+| `active_conversation`            | `Conversation \| undefined`       | Finds by `active_conversation_id`                                            |
+| `active_character`               | `CharacterCard \| undefined`      | Character from active conversation                                           |
+| `active_persona`                 | `UserPersona \| undefined`        | Persona from active conversation (falls back to `default_persona`)           |
+| `default_persona`                | `UserPersona \| undefined`        | First persona with `is_default: true`                                        |
+| `filtered_characters`            | `CharacterCard[]`                 | Characters filtered by search query                                          |
+| `available_generation_providers` | `Provider[]`                      | Enabled, supported inference providers with a key when required              |
+| `active_model_entry`             | `ProviderModelEntry \| undefined` | Model entry for the active conversation's model (fallback: provider default) |
+| `active_thinking_capability`     | `ModelThinking \| undefined`      | Reasoning capability reported/set on the active model                        |
+| `requested_thinking`             | `ThinkingLevel`                   | Conversation override → model default → `off`                                |
+| `effective_thinking`             | `{ level, note }`                 | Level that will be sent, clamped to the model's reported efforts             |
 
 #### Actions
 
-| Method                                       | Description                                                                     |
-| -------------------------------------------- | ------------------------------------------------------------------------------- |
-| `hydrate()`                                  | Load all data from backend via API calls                                        |
-| `openConversation(id, messages)`             | Set active conversation and its messages                                        |
-| `closeConversation()`                        | Clear active conversation and messages                                          |
-| `appendMessage(message)`                     | Add a message to the active conversation                                        |
-| `updateStreamingMessage(id, content, done?)` | Update a streaming message's content; marks `is_generating = false` when `done` |
-| `toggleSidebar()`                            | Toggle sidebar visibility                                                       |
-| `switchPersona(persona_id)`                  | Change the persona on the active conversation                                   |
-| `generateCharacter(idea, providerId)`        | Start AI character generation via backend                                       |
-| `clearGeneration()`                          | Reset all character generation state                                            |
-| `createCharacter(data)`                      | Save a new character via backend                                                |
-| `updateCharacter(character)`                 | Update existing character via backend                                           |
-| `deleteCharacter(id)`                        | Delete character via backend                                                    |
-| `importCharacterFromFile()`                  | Import character card from file (opens native file dialog)                      |
-| `exportCharacter(id)`                        | Export character card to file (opens native save dialog)                        |
-| `startChat(content)`                         | Send user message and start AI streaming                                        |
-| `stopGeneration()`                           | Cancel active AI stream                                                         |
+| Method                                                              | Description                                                                                                          |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `hydrate()`                                                         | Load all data from backend via API calls                                                                             |
+| `openConversation(id, messages)`                                    | Set active conversation and its messages                                                                             |
+| `closeConversation()`                                               | Clear active conversation and messages                                                                               |
+| `appendMessage(message)`                                            | Add a message to the active conversation                                                                             |
+| `updateStreamingMessage(id, content, done?)`                        | Update a streaming message's content; marks `is_generating = false` when `done`                                      |
+| `toggleSidebar()`                                                   | Toggle sidebar visibility                                                                                            |
+| `switchPersona(persona_id)`                                         | Change the persona on the active conversation                                                                        |
+| `generateCharacter(idea, providerId)`                               | Start AI character generation via backend                                                                            |
+| `clearGeneration()`                                                 | Reset all character generation state                                                                                 |
+| `createCharacter(data)`                                             | Save a new character via backend                                                                                     |
+| `updateCharacter(character)`                                        | Update existing character via backend                                                                                |
+| `deleteCharacter(id)`                                               | Delete character via backend                                                                                         |
+| `importCharacterFromFile()`                                         | Import character card from file (opens native file dialog)                                                           |
+| `exportCharacter(id)`                                               | Export character card to file (opens native save dialog)                                                             |
+| `startChat(content)`                                                | Send user message and start AI streaming                                                                             |
+| `stopGeneration()`                                                  | Cancel active AI stream                                                                                              |
+| `updateConversationGeneration(presetId, maxTokens, thinkingLevel?)` | Update preset / response length / reasoning level on the active conversation (`thinkingLevel: null` = model default) |
+| `refreshProviders()`                                                | Re-read providers (waits briefly for the models.dev catalog so reported reasoning capability is present)             |
 
 ---
 
@@ -502,18 +511,19 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 
 ### Core types
 
-| Type                     | Frontend file    | Backend file             | Purpose                                                          |
-| ------------------------ | ---------------- | ------------------------ | ---------------------------------------------------------------- |
-| `CharacterCard`          | `types/index.ts` | `domain/character.rs`    | AI character with personality, scenario, first message, etc.     |
-| `LorebookEntry`          | `types/index.ts` | `domain/lorebook.rs`     | Context-injection entries with position, depth, activation rules |
-| `UserPersona`            | `types/index.ts` | `domain/persona.rs`      | User's role/identity in roleplay                                 |
-| `Message`                | `types/index.ts` | `domain/conversation.rs` | Chat message with role, content, token count, metadata           |
-| `Conversation`           | `types/index.ts` | `domain/conversation.rs` | Conversation record linked to character and optional persona     |
-| `Provider`               | `types/index.ts` | `domain/provider.rs`     | LLM provider configuration (type, base URL, model, gen params)   |
-| `GenerationPreset`       | `types/index.ts` | `domain/generation.rs`   | Saved generation parameter preset                                |
-| `GeneratedCharacterData` | `types/index.ts` | `ai/types.rs`            | Partial character data from AI generation (creative fields only) |
-| `GenerateCharacterChunk` | `types/index.ts` | `ai/types.rs`            | Streaming chunk for character generation (token/complete/error)  |
-| `StreamChunk`            | `types/index.ts` | `ai/types.rs`            | Streaming chunk for chat (token/complete/error)                  |
+| Type                              | Frontend file    | Backend file             | Purpose                                                          |
+| --------------------------------- | ---------------- | ------------------------ | ---------------------------------------------------------------- |
+| `CharacterCard`                   | `types/index.ts` | `domain/character.rs`    | AI character with personality, scenario, first message, etc.     |
+| `LorebookEntry`                   | `types/index.ts` | `domain/lorebook.rs`     | Context-injection entries with position, depth, activation rules |
+| `UserPersona`                     | `types/index.ts` | `domain/persona.rs`      | User's role/identity in roleplay                                 |
+| `Message`                         | `types/index.ts` | `domain/conversation.rs` | Chat message with role, content, token count, metadata           |
+| `Conversation`                    | `types/index.ts` | `domain/conversation.rs` | Conversation record linked to character and optional persona     |
+| `Provider`                        | `types/index.ts` | `domain/provider.rs`     | LLM provider configuration (type, base URL, model, gen params)   |
+| `GenerationPreset`                | `types/index.ts` | `domain/generation.rs`   | Saved generation parameter preset                                |
+| `GeneratedCharacterData`          | `types/index.ts` | `ai/types.rs`            | Partial character data from AI generation (creative fields only) |
+| `GenerateCharacterChunk`          | `types/index.ts` | `ai/types.rs`            | Streaming chunk for character generation (token/complete/error)  |
+| `StreamChunk`                     | `types/index.ts` | `ai/types.rs`            | Streaming chunk for chat (token/thinking/complete/error)         |
+| `ThinkingLevel` / `ModelThinking` | `types/index.ts` | `domain/thinking.rs`     | Reasoning level (off/adaptive/low…max) and per-model capability  |
 
 ### Union/enum types
 
@@ -618,3 +628,5 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 18. **Keyring operations are synchronous.** Always wrap `KeyringStore` calls in `tokio::task::spawn_blocking()` to avoid blocking the Tauri async runtime.
 
 19. **Animist prompt and provider boundaries.** See `docs/animist-migration.md` for provider support and upgrade behavior. Prompt assembly uses app-owned `PromptMessage` values mapped directly to Animist 0.10 user/assistant/system roles, preserving history positions and the separate preamble. Only Anthropic explicitly uses `SystemMessagePolicy::MoveToPreamble` because its API cannot represent at-depth instructions; compatible providers preserve system roles and positions on the wire. Use `stream_completion` for inference so bounded events are drained concurrently, including partial text on errors. Local ONNX models run on Animist's tract backend (`ai/embeddings/local.rs` holds the pinned registry); generic remote embeddings use Animist's OpenAI embedding protocol.
+
+20. **Reasoning level is clamped, never fatal.** Animist rejects `RequestOptions.thinking` values that the model's `ModelInfo` doesn't advertise, and Revelry builds that `ModelInfo` from `ProviderModelEntry.thinking` — leave it at the default and every model reads as "no reasoning". Resolve the level only through `domain::thinking::resolve_thinking_level` (conversation override → model default → off) and map it in `ai::providers::request_options`. Keep `src/lib/utils/thinking.ts` in sync with the Rust resolver; the Generation panel uses it to show what will actually be sent. Reasoning text is streamed as `thinking` chunks and counted, but never persisted or rendered. Capability comes from Anthropic/oMLX listings, the models.dev catalog (`ai::catalog::shared()`; wire its slice into every Animist config via `build_provider`, never call the network from `stream_completion`), or the user's per-model setting for local runtimes — in that order, and never overwrite a user's claim with the catalog.

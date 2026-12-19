@@ -18,9 +18,16 @@ import type {
   EmbeddingConfig,
   EmbeddingStatus,
   EmbeddingTestResult,
+  ModelThinking,
+  ProviderModelEntry,
+  ThinkingLevel,
 } from "$lib/types";
 import { Channel } from "@tauri-apps/api/core";
 import { providerCanInfer } from "$lib/types";
+import {
+  resolveThinkingLevel,
+  type ThinkingResolution,
+} from "$lib/utils/thinking";
 import { SvelteMap } from "svelte/reactivity";
 
 const VALID_STOP_REASONS = ["end", "cancelled", "length", "error"] as const;
@@ -275,6 +282,38 @@ class AppState {
     return 0;
   }
 
+  /** Model entry for the active conversation's model (falls back to the provider default). */
+  get active_model_entry(): ProviderModelEntry | undefined {
+    const provider = this.active_provider;
+    if (!provider) return undefined;
+    const modelName =
+      this.active_conversation?.model_name ?? provider.model_name;
+    return provider.models.find((m) => m.name === modelName);
+  }
+
+  /** Reasoning capability of the active model, when reported or set manually. */
+  get active_thinking_capability(): ModelThinking | undefined {
+    return this.active_model_entry?.thinking;
+  }
+
+  /** Reasoning level requested for the active conversation:
+   *  override → model default → off. */
+  get requested_thinking(): ThinkingLevel {
+    return (
+      this.active_conversation?.thinking_level ??
+      this.active_thinking_capability?.default ??
+      "off"
+    );
+  }
+
+  /** Level that will actually be sent, clamped to the model's reported capability. */
+  get effective_thinking(): ThinkingResolution {
+    return resolveThinkingLevel(
+      this.requested_thinking,
+      this.active_thinking_capability,
+    );
+  }
+
   get resolved_theme(): "light" | "dark" {
     if (this.theme === "system") {
       if (typeof window === "undefined") return "dark";
@@ -514,6 +553,17 @@ class AppState {
     }
   }
 
+  /** Re-reads providers from the backend. Hydration usually runs before the
+   *  models.dev catalog finishes loading, so panels that depend on reported
+   *  reasoning capability refresh once on mount. */
+  async refreshProviders(): Promise<void> {
+    try {
+      this.providers = await apiGetProviders(true);
+    } catch (err) {
+      console.error("Failed to refresh providers:", err);
+    }
+  }
+
   openConversation(id: string, messages: Message[], branchId?: string | null) {
     this.active_conversation_id = id;
     this.messages = messages;
@@ -570,16 +620,28 @@ class AppState {
     }
   }
 
-  updateStreamingMessage(id: string, content: string, done = false) {
+  updateStreamingMessage(
+    id: string,
+    content: string,
+    done = false,
+    patch: Partial<Message> = {},
+  ) {
     const idx = this.messages.findIndex((m) => m.id === id);
     if (idx !== -1) {
       this.messages[idx] = {
         ...this.messages[idx],
+        ...patch,
         content,
         is_streaming: !done,
       };
     }
     if (done) this.is_generating = false;
+  }
+
+  /** Patch UI-only state on a streaming message (e.g. the reasoning indicator). */
+  private patchStreamingMessage(id: string, patch: Partial<Message>) {
+    const idx = this.messages.findIndex((m) => m.id === id);
+    if (idx !== -1) this.messages[idx] = { ...this.messages[idx], ...patch };
   }
 
   /** Update a conversation's last_message_preview and updated_at in the sidebar list. */
@@ -618,19 +680,29 @@ class AppState {
     this.presets = this.presets.filter((p) => p.id !== id);
   }
 
+  /** Update a conversation's generation settings. `thinkingLevel` defaults to the
+   *  current value so callers that only change preset/length don't reset it. */
   async updateConversationGeneration(
     presetId: string | null,
     overrideMaxTokens: number | null,
+    thinkingLevel: ThinkingLevel | null = this.active_conversation
+      ?.thinking_level ?? null,
   ): Promise<void> {
     const conv = this.active_conversation;
     if (!conv) return;
-    await apiUpdateConversationGeneration(conv.id, presetId, overrideMaxTokens);
+    await apiUpdateConversationGeneration(
+      conv.id,
+      presetId,
+      overrideMaxTokens,
+      thinkingLevel,
+    );
     const idx = this.conversations.findIndex((c) => c.id === conv.id);
     if (idx >= 0) {
       this.conversations[idx] = {
         ...this.conversations[idx],
         generation_preset_id: presetId ?? undefined,
         override_max_tokens: overrideMaxTokens,
+        thinking_level: thinkingLevel,
       };
     }
   }
@@ -1662,15 +1734,24 @@ class AppState {
 
     onEvent.onmessage = (chunk: StreamChunk) => {
       switch (chunk.event) {
+        case "thinking":
+          // Reasoning text is deliberately not rendered; just show that it's happening.
+          this.patchStreamingMessage(aiId, { is_thinking: true });
+          break;
         case "token":
           accumulated += chunk.data.content;
-          this.updateStreamingMessage(aiId, accumulated);
+          this.updateStreamingMessage(aiId, accumulated, false, {
+            is_thinking: false,
+          });
           break;
         case "complete": {
           this.updateStreamingMessage(
             aiId,
             chunk.data.content || accumulated,
             true,
+            {
+              is_thinking: false,
+            },
           );
           // Update metadata with stop reason
           const stopReason: StopReason = (
@@ -1685,6 +1766,7 @@ class AppState {
                   metadata: {
                     ...m.metadata,
                     stop_reason: stopReason,
+                    thinking: chunk.data.thinking ?? m.metadata?.thinking,
                   },
                 }
               : m,

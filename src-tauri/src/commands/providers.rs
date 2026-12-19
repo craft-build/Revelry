@@ -16,14 +16,30 @@ pub struct ProviderWithKeyStatus {
 }
 
 #[tauri::command]
-pub async fn get_providers(db: State<'_, DbWorker>) -> Result<Vec<ProviderWithKeyStatus>, String> {
+pub async fn get_providers(
+    db: State<'_, DbWorker>,
+    // When set, wait (bounded) for the models.dev catalog so entries saved
+    // before it was consulted get their reasoning capability. Hydration omits it.
+    wait_for_catalog: Option<bool>,
+) -> Result<Vec<ProviderWithKeyStatus>, String> {
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     db.send(DbCommand::LoadProviders { reply: reply_tx })
         .map_err(|e| e.to_string())?;
-    let providers = reply_rx
+    let mut providers = reply_rx
         .await
         .map_err(|e| format!("DB worker dropped: {}", e))?
         .map_err(|e| e.to_string())?;
+
+    if wait_for_catalog.unwrap_or(false) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::ai::catalog::shared(),
+        )
+        .await;
+    }
+    // Saved entries may predate the models.dev catalog; fill in reasoning
+    // capability from it when already loaded (never blocks hydration).
+    AiService::enrich_thinking(&mut providers);
 
     // Batch-check has_api_key for each provider via spawn_blocking
     let mut result = Vec::with_capacity(providers.len());

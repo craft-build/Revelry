@@ -1,6 +1,7 @@
 use crate::db::DbCommand;
 use crate::domain::conversation::Message as DomainMessage;
 use crate::domain::lorebook::LorebookActivationDetail;
+use crate::domain::thinking::{ModelThinking, ThinkingLevel};
 use serde::Serialize;
 
 /// Runtime generation params (D-03). `max_tokens` is `u64` here since API
@@ -13,6 +14,9 @@ pub struct GenerationParams {
     pub frequency_penalty: Option<f64>,
     pub presence_penalty: Option<f64>,
     pub stop_sequences: Option<Vec<String>>,
+    /// Reasoning level to request. `Off` is Animist's default and what every
+    /// request sent before this field existed.
+    pub thinking: ThinkingLevel,
 }
 
 impl From<crate::domain::provider::GenerationParams> for GenerationParams {
@@ -26,8 +30,30 @@ impl From<crate::domain::provider::GenerationParams> for GenerationParams {
             frequency_penalty: params.frequency_penalty,
             presence_penalty: params.presence_penalty,
             stop_sequences: params.stop_sequences,
+            thinking: ThinkingLevel::Off,
         }
     }
+}
+
+/// Reasoning request for one chat turn: the resolved level to send, the
+/// model's reported capability (so Animist validates against reality), and a
+/// note to surface when the level had to be clamped.
+#[derive(Clone, Debug, Default)]
+pub struct ThinkingRequest {
+    pub capability: Option<ModelThinking>,
+    pub level: ThinkingLevel,
+    pub note: Option<String>,
+}
+
+/// Reasoning outcome reported on `StreamChunk::Complete`.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingInfo {
+    pub level: ThinkingLevel,
+    /// Tokens the model spent reasoning (counted from streamed reasoning text).
+    pub reasoning_tokens: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Budget info from PromptEngine to include in StreamChunk::Complete.
@@ -64,6 +90,11 @@ pub enum StreamChunk {
     Token {
         content: String,
     },
+    /// Incremental reasoning text. Not rendered; the UI uses it to show that
+    /// the model is thinking before the reply starts.
+    Thinking {
+        content: String,
+    },
     Complete {
         message_id: String,
         content: String,
@@ -76,6 +107,8 @@ pub enum StreamChunk {
         lorebook_details: Vec<LorebookActivationDetail>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<MemoryInfo>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thinking: Option<ThinkingInfo>,
     },
     Error {
         error: String,
@@ -177,6 +210,7 @@ mod tests {
             lorebook_details: Vec::new(),
             cancelled: false,
             memory: None,
+            thinking: None,
         };
         let json = serde_json::to_string(&chunk).expect("serialize failed");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("deserialize failed");
@@ -186,6 +220,7 @@ mod tests {
         assert_eq!(parsed["data"]["tokensLimit"], 128000);
         assert_eq!(parsed["data"]["truncatedCount"], 2);
         assert_eq!(parsed["data"]["cancelled"], false);
+        assert!(parsed["data"].get("thinking").is_none());
         assert!(
             parsed["data"].get("lorebookDetails").is_none()
                 || parsed["data"]["lorebookDetails"]
@@ -207,6 +242,7 @@ mod tests {
             lorebook_details: Vec::new(),
             cancelled: true,
             memory: None,
+            thinking: None,
         };
         let json = serde_json::to_string(&chunk).expect("serialize failed");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("deserialize failed");
@@ -215,6 +251,39 @@ mod tests {
         assert_eq!(parsed["data"]["content"], "Partial");
         assert_eq!(parsed["data"]["stopReason"], "cancelled");
         assert_eq!(parsed["data"]["cancelled"], true);
+    }
+
+    #[test]
+    fn test_stream_chunk_serde_thinking_and_complete_thinking_info() {
+        let chunk = StreamChunk::Thinking {
+            content: "hmm".to_string(),
+        };
+        let json = serde_json::to_string(&chunk).expect("serialize failed");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("deserialize failed");
+        assert_eq!(parsed["event"], "thinking");
+        assert_eq!(parsed["data"]["content"], "hmm");
+
+        let chunk = StreamChunk::Complete {
+            message_id: "msg".to_string(),
+            content: String::new(),
+            stop_reason: "end".to_string(),
+            tokens_used: 0,
+            tokens_limit: 0,
+            truncated_count: 0,
+            cancelled: false,
+            lorebook_details: Vec::new(),
+            memory: None,
+            thinking: Some(ThinkingInfo {
+                level: ThinkingLevel::High,
+                reasoning_tokens: 321,
+                note: Some("clamped".into()),
+            }),
+        };
+        let json = serde_json::to_string(&chunk).expect("serialize failed");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("deserialize failed");
+        assert_eq!(parsed["data"]["thinking"]["level"], "high");
+        assert_eq!(parsed["data"]["thinking"]["reasoningTokens"], 321);
+        assert_eq!(parsed["data"]["thinking"]["note"], "clamped");
     }
 
     #[test]
@@ -239,5 +308,6 @@ mod tests {
         assert!(params.frequency_penalty.is_none());
         assert!(params.presence_penalty.is_none());
         assert!(params.stop_sequences.is_none());
+        assert_eq!(params.thinking, ThinkingLevel::Off);
     }
 }

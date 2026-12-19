@@ -4227,6 +4227,7 @@ dependencies = [
  "keyring-core",
  "png",
  "regex",
+ "reqwest 0.13.5",
  "rusqlite",
  "rusqlite_migration",
  "serde",

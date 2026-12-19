@@ -7,6 +7,7 @@ use crate::domain::lorebook::{
 use crate::domain::persona::Persona;
 use crate::domain::provider::{GenerationParams, ProviderConfig, ProviderModelEntry, ProviderType};
 use crate::domain::regex_script::RegexScript;
+use crate::domain::thinking::ThinkingLevel;
 use jiff::Timestamp;
 use rusqlite::Row;
 use std::str::FromStr;
@@ -127,6 +128,13 @@ pub fn row_to_conversation(row: &Row) -> rusqlite::Result<Conversation> {
         creator_persona_id: row.get("creator_persona_id")?,
         generation_preset_id: row.get("generation_preset_id")?,
         override_max_tokens: row.get("override_max_tokens")?,
+        thinking_level: row
+            .get::<_, Option<String>>("thinking_level")?
+            .map(|s| ThinkingLevel::from_str(&s))
+            .transpose()
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
+            })?,
         title: row.get("title")?,
         last_message_preview: row.get("last_message_preview")?,
         summary: row.get("summary")?,

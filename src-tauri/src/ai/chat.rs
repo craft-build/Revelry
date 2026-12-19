@@ -1,6 +1,7 @@
 use crate::domain::lorebook::LorebookActivationDetail;
 use crate::domain::provider::ProviderConfig;
 use crate::domain::regex_script::RegexScript;
+use crate::domain::thinking::ThinkingLevel;
 use tauri::ipc::Channel;
 use tokio_util::sync::CancellationToken;
 
@@ -8,19 +9,23 @@ use super::providers::{response_text, stream_completion};
 use super::util::classify_error;
 use super::{
     AiService, BudgetInfo, GenerationParams, MessagePersistence, PromptMessage, StreamChunk,
+    ThinkingInfo, ThinkingRequest,
 };
 
 /// Post-stream maintenance runs once on success, failure, or cancellation.
 pub type PostStreamHook = Box<dyn FnOnce() + Send + Sync>;
 
 impl AiService {
+    /// `thinking` carries the resolved reasoning level and the model's reported
+    /// capability. Reasoning text is streamed as `Thinking` chunks for an
+    /// activity indicator and counted on completion, but never persisted.
     #[allow(clippy::too_many_arguments)]
     pub fn stream_chat(
         provider: &ProviderConfig,
         system_prompt: &str,
         chat_history: Vec<PromptMessage>,
         api_key: &str,
-        params: GenerationParams,
+        mut params: GenerationParams,
         message_id: String,
         channel: Channel<StreamChunk>,
         cancel: CancellationToken,
@@ -29,23 +34,33 @@ impl AiService {
         lorebook_details: Vec<LorebookActivationDetail>,
         persistence: Option<MessagePersistence>,
         on_complete: Option<PostStreamHook>,
+        thinking: ThinkingRequest,
     ) {
         let provider = provider.clone();
         let system = system_prompt.to_string();
         let key = api_key.to_string();
+        params.thinking = thinking.level;
+        let level = thinking.level;
+        let capability = thinking.capability;
+        let thinking_note = thinking.note;
         tokio::spawn(async move {
             let mut accumulated = String::new();
+            let mut reasoning = String::new();
             let result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => None,
                 response = stream_completion(
                     &provider.provider_type, provider.base_url.as_deref(),
-                    &provider.model_name, &system, chat_history, &key, &params,
+                    &provider.model_name, capability.as_ref(), &system, chat_history, &key, &params,
                     |text| {
                         accumulated.push_str(&text);
                         // Persist each delta so closing the app retains partial output.
                         if let Some(p) = &persistence { p.flush(&accumulated); }
                         channel.send(StreamChunk::Token { content: text }).map_err(|e| e.to_string())
+                    },
+                    |text| {
+                        reasoning.push_str(&text);
+                        let _ = channel.send(StreamChunk::Thinking { content: text });
                     },
                 ) => Some(response),
             };
@@ -66,6 +81,7 @@ impl AiService {
                         lorebook_details: Vec::new(),
                         cancelled: true,
                         memory: budget.memory,
+                        thinking: reasoning_info(level, &reasoning, &thinking_note),
                     });
                 }
                 Some(Err(error)) => {
@@ -102,6 +118,7 @@ impl AiService {
                         lorebook_details,
                         cancelled: false,
                         memory: budget.memory,
+                        thinking: reasoning_info(level, &reasoning, &thinking_note),
                     });
                 }
             }
@@ -110,6 +127,26 @@ impl AiService {
             }
         });
     }
+}
+
+/// Reasoning summary for the Complete chunk: always present so the frontend
+/// learns which level was actually sent, with a token count when reasoning
+/// text was streamed.
+fn reasoning_info(
+    level: ThinkingLevel,
+    reasoning: &str,
+    note: &Option<String>,
+) -> Option<ThinkingInfo> {
+    let tokens = if reasoning.is_empty() {
+        0
+    } else {
+        crate::service::token_count::TokenCountService::new().count_tokens(reasoning)
+    };
+    Some(ThinkingInfo {
+        level,
+        reasoning_tokens: tokens,
+        note: note.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -154,6 +191,7 @@ mod tests {
             Some(Box::new(move || {
                 let _ = hook_tx.send(());
             })),
+            ThinkingRequest::default(),
         );
         let token = next_event(&mut events).await;
         assert_eq!(token["event"], "token");
@@ -199,6 +237,7 @@ mod tests {
             Some(Box::new(move || {
                 let _ = hook_tx.send(());
             })),
+            ThinkingRequest::default(),
         );
         assert_eq!(next_event(&mut events).await["data"]["content"], "Partial");
         cancel.cancel();
@@ -209,5 +248,64 @@ mod tests {
         hook_rx.await.unwrap();
         server.await.unwrap();
         assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn thinking_deltas_stream_as_thinking_chunks_and_are_counted() {
+        let body = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Let me think\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        )
+        .to_string();
+        let (url, server) = server(200, body).await;
+        let mut provider = ProviderConfig::new("Fixture".into(), ProviderType::OpenAI);
+        provider.base_url = Some(url);
+        let (channel, mut events) = channel();
+        AiService::stream_chat(
+            &provider,
+            "",
+            vec![PromptMessage::user("Hello")],
+            "fixture-key",
+            GenerationParams::default(),
+            "message".into(),
+            channel,
+            CancellationToken::new(),
+            BudgetInfo::default(),
+            vec![],
+            vec![],
+            None,
+            None,
+            ThinkingRequest {
+                capability: Some(crate::domain::thinking::ModelThinking::manual(
+                    crate::domain::thinking::ThinkingLevel::High,
+                )),
+                level: crate::domain::thinking::ThinkingLevel::High,
+                note: Some("clamped".into()),
+            },
+        );
+        let thinking = next_event(&mut events).await;
+        assert_eq!(thinking["event"], "thinking");
+        assert_eq!(thinking["data"]["content"], "Let me think");
+        assert_eq!(next_event(&mut events).await["data"]["content"], "Hello");
+        let complete = next_event(&mut events).await;
+        assert_eq!(complete["event"], "complete");
+        assert_eq!(complete["data"]["content"], "Hello");
+        assert_eq!(complete["data"]["thinking"]["level"], "high");
+        assert!(
+            complete["data"]["thinking"]["reasoningTokens"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(complete["data"]["thinking"]["note"], "clamped");
+        // Reasoning text never reaches the persisted message content.
+        assert!(!complete["data"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("think"));
+        let (_, request) = server.await.unwrap();
+        assert_eq!(request["reasoning_effort"], "high");
     }
 }

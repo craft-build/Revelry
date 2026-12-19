@@ -6,6 +6,7 @@ pub mod lorebook;
 pub mod persona;
 pub mod provider;
 pub mod regex_script;
+pub mod thinking;
 
 pub use character::CharacterCardV2;
 pub use conversation::{Conversation, Message, MessageBranch, SearchResult};
@@ -19,3 +20,5 @@ pub use generation::GenerationPreset;
 #[allow(unused_imports)]
 pub use lorebook::{Lorebook, LorebookActivation, LorebookEntry, LorebookPosition};
 pub use persona::Persona;
+#[allow(unused_imports)]
+pub use thinking::{ModelThinking, ThinkingLevel, ThinkingResolution};

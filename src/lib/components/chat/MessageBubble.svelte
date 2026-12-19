@@ -26,6 +26,7 @@
 	let isCancelled = $derived(message.metadata?.stop_reason === 'cancelled');
 	let isLength = $derived(message.metadata?.stop_reason === 'length');
 	let showStopReasonBadge = $derived(isCancelled || isLength);
+	let reasoningTokens = $derived(message.metadata?.thinking?.reasoningTokens ?? 0);
 
 	// Bubble surface follows the active code theme so markdown prose colors
 	// always render with the contrast the theme was designed for. The user
@@ -294,8 +295,13 @@
 			>
 				{#if message.is_streaming}
 					{#if !message.content}
-						<div class="thinking-dots" aria-label="Thinking">
-							<span></span><span></span><span></span>
+						<div class="flex items-center gap-2" aria-label="Thinking">
+							<div class="thinking-dots">
+							  <span></span><span></span><span></span>
+							</div>
+							{#if message.is_thinking}
+							  <span class="text-xs text-(--color-subtle)">Thinking…</span>
+							{/if}
 						</div>
 					{:else}
 						<p class="whitespace-pre-wrap break-words">{message.content}</p>
@@ -316,8 +322,8 @@
 				{/if}
 
 				<!-- Stop reason badges -->
-				{#if showStopReasonBadge}
-					<div class="mt-2">
+				{#if showStopReasonBadge || reasoningTokens > 0}
+					<div class="mt-2 flex flex-wrap items-center gap-1.5">
 						{#if isCancelled}
 							<span class="bg-(--color-warning)/20 text-(--color-warning) text-[10px] font-medium rounded-(--radius-sm) px-1.5 py-0.5">
 								Stopped
@@ -327,7 +333,18 @@
 								Max tokens
 							</span>
 						{/if}
+						{#if reasoningTokens > 0}
+							<span
+								class="border border-(--color-border) text-(--color-muted) text-[10px] font-medium rounded-(--radius-sm) px-1.5 py-0.5"
+								title="Reasoning tokens the model spent before replying (not shown)"
+							>
+								Reasoned · {reasoningTokens.toLocaleString()} tokens
+							</span>
+						{/if}
 					</div>
+					{#if message.metadata?.thinking?.note}
+						<p class="mt-1 text-[11px] text-(--color-subtle)">{message.metadata.thinking.note}</p>
+					{/if}
 				{/if}
 			</div>
 		{/if}

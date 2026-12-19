@@ -1,3 +1,7 @@
+use super::{GenerationParams, PromptMessage};
+use crate::domain::provider::ProviderType;
+use crate::domain::thinking::{ModelThinking, ThinkingLevel};
+use animist::catalog::Catalog;
 use animist::history::{ContentBlock, Message, MessageKind, Role};
 use animist::provider::{
     anthropic::{Anthropic, AnthropicConfig},
@@ -7,11 +11,9 @@ use animist::provider::{
     openai::{OpenAi, OpenAiConfig, Protocol},
     synthetic::{Synthetic, SyntheticConfig},
     zai_coding_plan::{ZaiCodingPlan, ZaiCodingPlanConfig},
-    Model, Provider, ProviderEvent, RequestOptions, StreamResponse,
+    Model, ModelInfo, Provider, ProviderEvent, RequestOptions, StreamResponse, Thinking,
+    ThinkingConfig,
 };
-
-use super::{GenerationParams, PromptMessage};
-use crate::domain::provider::ProviderType;
 
 /// Accept saved native Ollama roots and already-versioned compatibility URLs.
 pub(crate) fn ollama_url(base_url: Option<&str>) -> String {
@@ -25,18 +27,25 @@ pub(crate) fn ollama_url(base_url: Option<&str>) -> String {
     }
 }
 
+/// Builds an Animist provider. `catalog` is the models.dev slice handed to the
+/// provider's model listing; it is the only source of reasoning capability for
+/// OpenAI, Z.AI, and known compatible hosts (Anthropic and oMLX report their
+/// own). Request-time behaviour does not read it.
 pub(crate) fn build_provider(
     kind: &ProviderType,
     base_url: Option<&str>,
     api_key: &str,
+    catalog: Option<&Catalog>,
 ) -> Result<Provider, String> {
     let error = |e: animist::provider::ProviderError| e.to_string();
+    let slice = |c: &Catalog| super::catalog::provider_catalog(c, kind, base_url);
     let provider = match kind {
         ProviderType::OpenAI | ProviderType::CustomOpenAICompatible => {
             let mut config = OpenAiConfig {
                 api_key: Some(api_key.to_string()),
                 // Preserve Chat Completions support for presets and proxies.
                 protocol: Protocol::ChatCompletions,
+                catalog: catalog.and_then(slice),
                 ..Default::default()
             };
             if let Some(url) = base_url { config.base_url = url.to_string(); }
@@ -46,13 +55,21 @@ pub(crate) fn build_provider(
             Provider::new(OpenAi::new(config).map_err(error)?)
         }
         ProviderType::Anthropic => {
-            let mut config = AnthropicConfig { api_key: Some(api_key.into()), ..Default::default() };
+            let mut config = AnthropicConfig {
+                api_key: Some(api_key.into()),
+                catalog: catalog.and_then(slice),
+                ..Default::default()
+            };
             if let Some(url) = base_url { config.base_url = url.into(); }
             Provider::new(Anthropic::new(config).map_err(error)?)
         }
-        ProviderType::Ollama => Provider::new(Ollama::new(OllamaConfig {
-            base_url: ollama_url(base_url), ..Default::default()
-        })),
+        ProviderType::Ollama => {
+            let config = OllamaConfig {
+                base_url: ollama_url(base_url),
+                catalog: catalog.and_then(slice),
+            };
+            Provider::new(Ollama::new(config))
+        }
         ProviderType::Synthetic => {
             let mut config = SyntheticConfig { api_key: Some(api_key.into()), ..Default::default() };
             if let Some(url) = base_url { config.base_url = url.into(); }
@@ -60,20 +77,28 @@ pub(crate) fn build_provider(
         }
         ProviderType::LlamaCpp => {
             let mut config = LlamaCppConfig {
-                api_key: (!api_key.is_empty()).then(|| api_key.into()), ..Default::default()
+                api_key: (!api_key.is_empty()).then(|| api_key.into()),
+                catalog: catalog.and_then(slice),
+                ..Default::default()
             };
             if let Some(url) = base_url { config.base_url = url.into(); }
             Provider::new(LlamaCpp::new(config).map_err(error)?)
         }
         ProviderType::Omlx => {
             let mut config = OmlxConfig {
-                api_key: (!api_key.is_empty()).then(|| api_key.into()), ..Default::default()
+                api_key: (!api_key.is_empty()).then(|| api_key.into()),
+                catalog: catalog.and_then(slice),
+                ..Default::default()
             };
             if let Some(url) = base_url { config.base_url = url.into(); }
             Provider::new(Omlx::new(config).map_err(error)?)
         }
         ProviderType::ZaiCodingPlan => {
-            let mut config = ZaiCodingPlanConfig { api_key: Some(api_key.into()), ..Default::default() };
+            let mut config = ZaiCodingPlanConfig {
+                api_key: Some(api_key.into()),
+                catalog: catalog.and_then(slice),
+                ..Default::default()
+            };
             if let Some(url) = base_url { config.base_url = url.into(); }
             Provider::new(ZaiCodingPlan::new(config).map_err(error)?)
         }
@@ -96,8 +121,66 @@ pub(crate) fn request_options(params: &GenerationParams) -> Result<RequestOption
         frequency_penalty: params.frequency_penalty,
         presence_penalty: params.presence_penalty,
         stop_sequences: params.stop_sequences.clone(),
+        thinking: thinking_config(params.thinking),
         ..Default::default()
     })
+}
+
+/// Maps the domain level onto Animist's request enum. The level has already
+/// been resolved against the model's capability by the caller.
+pub(crate) fn thinking_config(level: ThinkingLevel) -> ThinkingConfig {
+    match level {
+        ThinkingLevel::Off => ThinkingConfig::Off,
+        ThinkingLevel::Adaptive => ThinkingConfig::Adaptive,
+        effort => ThinkingConfig::Effort(effort_to_animist(effort)),
+    }
+}
+
+pub(crate) fn effort_to_animist(level: ThinkingLevel) -> animist::provider::Effort {
+    use animist::provider::Effort;
+    match level {
+        ThinkingLevel::Low => Effort::Low,
+        ThinkingLevel::Medium => Effort::Medium,
+        ThinkingLevel::High => Effort::High,
+        ThinkingLevel::XHigh => Effort::XHigh,
+        ThinkingLevel::Max => Effort::Max,
+        // Not efforts; only reachable for an already-rejected level.
+        ThinkingLevel::Off | ThinkingLevel::Adaptive => Effort::Adaptive,
+    }
+}
+
+/// Inverse mapping for model listings. `minimal` and Animist's `adaptive`
+/// effort have no domain counterpart and are dropped.
+pub(crate) fn effort_to_level(effort: &animist::provider::Effort) -> Option<ThinkingLevel> {
+    use animist::provider::Effort;
+    match effort {
+        Effort::Low => Some(ThinkingLevel::Low),
+        Effort::Medium => Some(ThinkingLevel::Medium),
+        Effort::High => Some(ThinkingLevel::High),
+        Effort::XHigh => Some(ThinkingLevel::XHigh),
+        Effort::Max => Some(ThinkingLevel::Max),
+        Effort::Adaptive | Effort::Minimal => None,
+    }
+}
+
+/// Builds the capability slice Animist validates reasoning against. With the
+/// plain default every model reads as "no reasoning" and any effort request
+/// is rejected as unsupported.
+pub(crate) fn model_info(capability: Option<&ModelThinking>) -> ModelInfo {
+    let mut info = ModelInfo::default();
+    if let Some(cap) = capability {
+        info.features.thinking = Thinking::builder()
+            .supported(cap.supported)
+            .required(cap.required)
+            .efforts(
+                cap.efforts
+                    .iter()
+                    .map(|l| effort_to_animist(*l))
+                    .collect::<Vec<animist::provider::Effort>>(),
+            )
+            .build();
+    }
+    info
 }
 
 /// Preserve every message's role and position; the separate system preamble is
@@ -135,22 +218,29 @@ pub(crate) fn response_text(response: &StreamResponse) -> String {
 /// Drain the bounded event channel concurrently with the HTTP exchange. Joining
 /// both futures drains queued deltas before returning the assembled response.
 /// Dropping this future (cancellation or a closed frontend) drops the exchange.
+/// `capability` is the model's reported reasoning capability, used to build the
+/// Animist `ModelInfo`; `on_thinking` receives reasoning deltas (never persisted).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn stream_completion(
     kind: &ProviderType,
     base_url: Option<&str>,
     model_name: &str,
+    capability: Option<&ModelThinking>,
     system: &str,
     history: Vec<PromptMessage>,
     api_key: &str,
     params: &GenerationParams,
     mut on_text: impl FnMut(String) -> Result<(), String> + Send,
+    mut on_thinking: impl FnMut(String) + Send,
 ) -> Result<StreamResponse, String> {
-    let provider = build_provider(kind, base_url, api_key)?;
+    // The catalog only shapes listings; request-time capability comes from the
+    // saved entry, so never wait on a fetch here.
+    let catalog = super::catalog::loaded();
+    let provider = build_provider(kind, base_url, api_key, catalog.as_deref())?;
     let mut model = Model::builder()
         .id(model_name)
         .provider(provider.clone())
-        .info(animist::provider::ModelInfo::default())
+        .info(model_info(capability))
         .build();
     provider
         .adjust_model(&mut model)
@@ -179,8 +269,10 @@ pub(crate) async fn stream_completion(
     };
     let output = async {
         while let Ok(event) = rx.recv_async().await {
-            if let ProviderEvent::TextDelta { text } = event {
-                on_text(text)?;
+            match event {
+                ProviderEvent::TextDelta { text } => on_text(text)?,
+                ProviderEvent::ThinkingDelta { text } => on_thinking(text),
+                _ => {}
             }
         }
         Ok::<_, String>(())
@@ -269,18 +361,56 @@ mod tests {
             frequency_penalty: Some(0.5),
             presence_penalty: Some(0.2),
             stop_sequences: Some(vec!["END".into()]),
+            thinking: ThinkingLevel::Off,
         };
         let options = request_options(&params).unwrap();
         assert_eq!(options.max_output_tokens, Some(2048));
         assert_eq!(options.stop_sequences, params.stop_sequences);
         assert_eq!(options.frequency_penalty, Some(0.5));
+        assert_eq!(options.thinking, ThinkingConfig::Off);
         params.max_tokens = Some(u64::MAX);
         assert!(request_options(&params).is_err());
     }
 
     #[test]
+    fn thinking_levels_map_onto_animist_requests_and_model_info() {
+        params_to_config(ThinkingLevel::Off, ThinkingConfig::Off);
+        params_to_config(ThinkingLevel::Adaptive, ThinkingConfig::Adaptive);
+        params_to_config(
+            ThinkingLevel::XHigh,
+            ThinkingConfig::Effort(animist::provider::Effort::XHigh),
+        );
+
+        // No capability → Animist's default "no reasoning" info.
+        let unknown = model_info(None);
+        assert!(!unknown.features.thinking.supported);
+        assert!(unknown.features.thinking.efforts.is_empty());
+
+        let cap = ModelThinking::manual(ThinkingLevel::High);
+        let info = model_info(Some(&cap));
+        assert!(info.features.thinking.supported);
+        assert!(!info.features.thinking.required);
+        assert_eq!(
+            info.features.thinking.efforts,
+            vec![
+                animist::provider::Effort::Low,
+                animist::provider::Effort::Medium,
+                animist::provider::Effort::High
+            ]
+        );
+    }
+
+    fn params_to_config(level: ThinkingLevel, expected: ThinkingConfig) {
+        let params = GenerationParams {
+            thinking: level,
+            ..Default::default()
+        };
+        assert_eq!(request_options(&params).unwrap().thinking, expected);
+    }
+
+    #[test]
     fn legacy_providers_return_actionable_errors() {
-        assert!(build_provider(&ProviderType::Gemini, None, "")
+        assert!(build_provider(&ProviderType::Gemini, None, "", None)
             .err()
             .unwrap()
             .contains("legacy"));
@@ -297,6 +427,7 @@ mod tests {
             frequency_penalty: Some(0.3),
             presence_penalty: Some(0.2),
             stop_sequences: Some(vec!["END".into()]),
+            thinking: ThinkingLevel::Off,
         };
         let mut tokens = String::new();
         let response = tokio::time::timeout(
@@ -305,6 +436,7 @@ mod tests {
                 &ProviderType::CustomOpenAICompatible,
                 Some(&url),
                 "fixture",
+                None,
                 "Character",
                 vec![
                     PromptMessage::user("Earlier"),
@@ -318,6 +450,7 @@ mod tests {
                     tokens.push_str(&text);
                     Ok(())
                 },
+                |_| {},
             ),
         )
         .await
@@ -392,11 +525,13 @@ mod tests {
                     &kind,
                     Some(&url),
                     "fixture",
+                    None,
                     &before,
                     history,
                     "fixture-key",
                     &GenerationParams::default(),
                     |_| Ok(()),
+                    |_| {},
                 ),
             )
             .await
@@ -454,6 +589,7 @@ mod tests {
                 &ProviderType::Anthropic,
                 Some(&url),
                 "fixture",
+                None,
                 "Character",
                 vec![
                     PromptMessage::user("Earlier"),
@@ -465,6 +601,7 @@ mod tests {
                 "fixture-key",
                 &GenerationParams::default(),
                 |_| Ok(()),
+                |_| {},
             ),
         )
         .await
@@ -493,6 +630,7 @@ mod tests {
             &ProviderType::OpenAI,
             Some(&url),
             "fixture",
+            None,
             "",
             vec![PromptMessage::user("Hello")],
             "fixture-key",
@@ -501,6 +639,7 @@ mod tests {
                 tokens.push_str(&text);
                 Ok(())
             },
+            |_| {},
         )
         .await;
         assert!(result.is_err());
@@ -516,11 +655,13 @@ mod tests {
             &ProviderType::OpenAI,
             Some(&url),
             "fixture",
+            None,
             "",
             vec![],
             "fixture-key",
             &GenerationParams::default(),
             |_| Ok(()),
+            |_| {},
         )
         .await
         .unwrap_err();
@@ -546,6 +687,7 @@ mod tests {
                 &ProviderType::OpenAI,
                 Some(&url),
                 "fixture",
+                None,
                 "",
                 vec![PromptMessage::user("Hello")],
                 "fixture-key",
@@ -554,6 +696,7 @@ mod tests {
                     tokens.push_str(&text);
                     Ok(())
                 },
+                |_| {},
             ),
         )
         .await

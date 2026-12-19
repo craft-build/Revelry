@@ -394,6 +394,18 @@ pub fn get_migrations() -> Migrations<'static> {
             DROP TABLE IF EXISTS embeddings;
             "
         ),
+
+        // Phase 12: per-conversation reasoning level override
+        M::up(
+            "
+            ALTER TABLE conversations ADD COLUMN thinking_level TEXT;
+            "
+        )
+        .down(
+            "
+            ALTER TABLE conversations DROP COLUMN thinking_level;
+            "
+        ),
     ])
 }
 
@@ -938,6 +950,21 @@ mod tests {
         assert!(
             columns.iter().any(|c| c == "default_params"),
             "providers table should have 'default_params' column after Phase 4 migration"
+        );
+    }
+
+    #[test]
+    fn test_conversations_has_thinking_level() {
+        let conn = setup_test_db();
+        let columns: Vec<String> = conn
+            .prepare("SELECT * FROM conversations")
+            .expect("Failed to prepare")
+            .column_names()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(
+            columns.iter().any(|c| c == "thinking_level"),
+            "conversations table should have 'thinking_level' column after Phase 12 migration"
         );
     }
 

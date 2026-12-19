@@ -1,4 +1,5 @@
 use crate::domain::provider::{ProviderConfig, ProviderType};
+use crate::domain::thinking::ThinkingLevel;
 
 use tauri::ipc::Channel;
 use tokio_util::sync::CancellationToken;
@@ -96,6 +97,10 @@ impl AiService {
         cancel: &CancellationToken,
     ) -> Result<(), String> {
         let mut accumulated = String::new();
+        // One-shot utility call: never ask for reasoning and never inherit a
+        // conversation's level.
+        let mut params = params.clone();
+        params.thinking = ThinkingLevel::Off;
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -105,12 +110,13 @@ impl AiService {
                 return Ok(());
             }
             response = stream_completion(
-                provider_type, base_url, model_name, system_prompt,
-                vec![PromptMessage::user(idea)], api_key, params,
+                provider_type, base_url, model_name, None, system_prompt,
+                vec![PromptMessage::user(idea)], api_key, &params,
                 |text| {
                     accumulated.push_str(&text);
                     channel.send(GenerateCharacterChunk::Token { content: text }).map_err(|e| e.to_string())
                 },
+                |_| {},
             ) => response?,
         };
         let text = response_text(&response);

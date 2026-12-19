@@ -4,6 +4,7 @@
 
 use crate::domain::conversation::{Message, MessageRole};
 use crate::domain::provider::ProviderConfig;
+use crate::domain::thinking::ThinkingLevel;
 
 use super::providers::{response_text, stream_completion};
 use super::{GenerationParams, PromptMessage};
@@ -58,9 +59,12 @@ pub async fn generate_summary(
         _ => format!("Story so far:\n{transcript}\n\nProduce the summary."),
     };
 
+    // Story summarisation is a maintenance call: never ask for reasoning and
+    // never inherit a conversation's level.
     let params = GenerationParams {
         temperature: Some(0.3),
         max_tokens: Some(1024),
+        thinking: ThinkingLevel::Off,
         ..Default::default()
     };
     let provider_type = provider.provider_type.clone();
@@ -73,11 +77,13 @@ pub async fn generate_summary(
                 &provider_type,
                 base_url.as_deref(),
                 model_name,
+                None,
                 SUMMARY_PREAMBLE,
                 vec![PromptMessage::user(prompt)],
                 api_key,
                 &params,
                 |_| Ok(()),
+                |_| {},
             )
             .await?;
             let output = response_text(&response);

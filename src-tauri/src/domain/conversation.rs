@@ -4,6 +4,8 @@ use std::fmt;
 use std::str::FromStr;
 use uuid::Uuid;
 
+use super::thinking::ThinkingLevel;
+
 /// A conversation between a user and a character.
 /// Tracks which character, optional provider, and optional persona are active.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -21,6 +23,8 @@ pub struct Conversation {
     /// Per-conversation max output token override. Takes precedence over preset and provider defaults.
     /// None = use preset/provider default.
     pub override_max_tokens: Option<i64>,
+    /// Per-conversation reasoning level. None = use the model's default.
+    pub thinking_level: Option<ThinkingLevel>,
     /// Display title for the conversation (may be auto-generated or user-set).
     pub title: String,
     /// Truncated preview of the last message for list display.
@@ -49,6 +53,7 @@ impl Conversation {
             creator_persona_id: None,
             generation_preset_id: None,
             override_max_tokens: None,
+            thinking_level: None,
             title: String::new(),
             last_message_preview: String::new(),
             summary: String::new(),
@@ -306,6 +311,20 @@ mod tests {
         let json = serde_json::to_string(&conv).expect("serialize failed");
         let deserialized: Conversation = serde_json::from_str(&json).expect("deserialize failed");
         assert_eq!(conv, deserialized);
+    }
+
+    #[test]
+    fn test_serde_roundtrip_conversation_with_thinking_level() {
+        let mut conv = Conversation::new("char-1".to_string());
+        conv.thinking_level = Some(ThinkingLevel::High);
+        let json = serde_json::to_string(&conv).expect("serialize failed");
+        assert!(json.contains("\"thinking_level\":\"high\""));
+        let deserialized: Conversation = serde_json::from_str(&json).expect("deserialize failed");
+        assert_eq!(conv, deserialized);
+
+        let legacy = Conversation::new("char-1".to_string());
+        let json = serde_json::to_string(&legacy).expect("serialize failed");
+        assert!(json.contains("\"thinking_level\":null"));
     }
 
     #[test]

@@ -1,5 +1,10 @@
 <script lang="ts">
-	import type { Provider, ProviderType, ProviderModelEntry } from '$lib/types';
+	import type {
+		ModelThinking,
+		Provider,
+		ProviderType,
+		ProviderModelEntry
+	} from '$lib/types';
 	import { INFERENCE_PROVIDER_TYPES, providerRequiresApiKey } from '$lib/types';
 	import { app } from '$lib/stores/app.svelte';
 	import {
@@ -262,6 +267,16 @@
 		form_models = form_models.map((m, i) => (i === index ? { ...m, enabled: value } : m));
 	}
 
+	function updateModelThinking(index: number, value: ModelThinking | null) {
+		form_models = form_models.map((m, i) => {
+		  if (i !== index) return m;
+		  const next = { ...m };
+		  if (value) next.thinking = value;
+		  else delete next.thinking;
+		  return next;
+		});
+	}
+
 	// ── Detect models ────────────────────────────────────────────────────
 	async function handleDetectModels() {
 		if (is_detecting || !form_provider_type) return;
@@ -303,7 +318,9 @@
 		form_models = detected.map((m, i) => ({
 			name: m.name,
 			context_window_size: m.context_window_size ?? null,
-			enabled: i === 0 ? true : m.enabled
+			enabled: i === 0 ? true : m.enabled,
+			// Keep reasoning capability the listing reported (Anthropic, oMLX).
+			...(m.thinking ? { thinking: m.thinking } : {})
 		}));
 		detect_error = '';
 	}
@@ -606,12 +623,14 @@
 							name={model.name}
 							contextWindowSize={model.context_window_size}
 							enabled={model.enabled}
+							thinking={model.thinking ?? null}
 							removable={form_models.length > 1}
 							disabled={is_saving}
 							onremove={() => removeModel(i)}
 							onupdatename={(v) => updateModelName(i, v)}
 							onupdatecontextwindow={(v) => updateModelContextWindow(i, v)}
 							onupdateenabled={(v) => updateModelEnabled(i, v)}
+							onupdatethinking={(v) => updateModelThinking(i, v)}
 						/>
 						{#if model_errors[i]}
 							<p class="mt-0.5 text-xs text-(--color-destructive)">{model_errors[i]}</p>

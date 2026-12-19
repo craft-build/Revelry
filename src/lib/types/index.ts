@@ -139,6 +139,8 @@ export interface Message {
   timestamp: string;
   /** Branch this message belongs to. null = Main/root path. */
   branch_id?: string | null;
+  /** UI-only: true while the model is streaming reasoning tokens before the reply starts. */
+  is_thinking?: boolean;
   /** UI-only: true while tokens are still streaming in */
   is_streaming?: boolean;
   /** UI-only: token count estimate for display */
@@ -155,13 +157,38 @@ export interface MessageMetadata {
   model?: string;
   stop_reason?: "end" | "cancelled" | "length" | "error";
   error_type?: string;
+  /** Reasoning outcome for this response (level sent, tokens spent, clamp note). */
+  thinking?: ThinkingInfo;
   [key: string]: unknown;
+}
+
+/** Reasoning intensity for a model. `off` disables reasoning where the model
+ *  allows it; `adaptive` lets the model allocate its own budget. */
+export type ThinkingLevel =
+  "off" | "adaptive" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** Reasoning capability of one model entry plus the user's default for it. */
+export interface ModelThinking {
+  supported: boolean;
+  /** The model refuses to answer without reasoning (R1-style). */
+  required: boolean;
+  efforts: ThinkingLevel[];
+  /** Level used when a conversation has no override of its own. */
+  default: ThinkingLevel;
+}
+
+/** Reasoning outcome on the Complete chunk. */
+export interface ThinkingInfo {
+  level: ThinkingLevel;
+  reasoningTokens: number;
+  note?: string;
 }
 
 /** Discriminated union matching Rust StreamChunk serde output.
  * Tagged with `event` field, payload in `data` field. */
 export type StreamChunk =
   | { event: "token"; data: { content: string } }
+  | { event: "thinking"; data: { content: string } }
   | {
       event: "complete";
       data: {
@@ -175,6 +202,8 @@ export type StreamChunk =
         cancelled?: boolean;
         /** Memory-layer outcome for this prompt. */
         memory?: MemoryInfo;
+        /** Reasoning outcome for this response. */
+        thinking?: ThinkingInfo;
       };
     }
   | { event: "error"; data: { error: string; errorType: string } };
@@ -209,6 +238,8 @@ export interface Conversation {
   generation_preset_id?: string;
   /** Per-conversation max output token override. Takes precedence over preset and provider defaults. */
   override_max_tokens?: number | null;
+  /** Per-conversation reasoning level. null = use the model's default. */
+  thinking_level?: ThinkingLevel | null;
   /** Display title for the conversation. */
   title: string;
   /** Truncated preview of the last message for list display. */
@@ -296,6 +327,8 @@ export interface ProviderModelEntry {
   name: string;
   context_window_size?: number | null;
   enabled: boolean;
+  /** Reasoning capability + default. Absent when unknown. */
+  thinking?: ModelThinking;
 }
 
 export interface Provider {
