@@ -11,11 +11,19 @@
 		{ href: '/characters', label: 'Library', icon: Users, match: (p: string) => p.startsWith('/characters') },
 		{ href: '/settings', label: 'Settings', icon: Settings, match: (p: string) => p.startsWith('/settings') }
 	];
+
+	// Only macOS draws its traffic lights into the header; everywhere else
+	// (Windows, Linux, Android) the logo leads.
+	const trafficLights =
+		typeof navigator !== 'undefined' && /Macintosh/.test(navigator.userAgent);
 </script>
 
 <header
 	data-tauri-drag-region
-	class="drag-region relative z-10 flex h-12 shrink-0 items-center gap-2 border-b border-(--color-border) bg-(--color-surface)/80 py-0 pr-3 pl-[6rem] backdrop-blur-[20px]"
+	class={cn(
+		'drag-region relative z-10 flex h-12 shrink-0 items-center gap-2 border-b border-(--color-border) bg-(--color-surface)/80 py-0 pr-3 backdrop-blur-[20px]',
+		trafficLights ? 'pl-[6rem]' : 'pl-3'
+	)}
 >
 	<!-- Sidebar toggle -->
 	<div class="no-drag">

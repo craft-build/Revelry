@@ -64,6 +64,12 @@
 		};
 	});
 
+	// Below lg the sidebar is a drawer; navigating from it should put it away.
+	$effect(() => {
+		page.url.pathname;
+		if (window.matchMedia('(width < 64rem)').matches) app.sidebar_open = false;
+	});
+
 	// Show conversation sidebar only on chat routes (Adwaita-style: sidebar
 	// belongs to the active view, not the application chrome)
 	let showConvSidebar = $derived(
@@ -139,9 +145,18 @@
 	{:else}
 		<AppHeader />
 
-		<div class="flex min-h-0 flex-1">
+		<div class="relative flex min-h-0 flex-1">
 			{#if showConvSidebar}
 				<ConversationSidebar />
+				{#if app.sidebar_open}
+					<!-- Drawer scrim on narrow screens; lg and up the sidebar sits in flow -->
+					<button
+						type="button"
+						class="absolute inset-0 z-30 bg-black/60 backdrop-blur-[20px] lg:hidden"
+						aria-label="Close sidebar"
+						onclick={() => (app.sidebar_open = false)}
+					></button>
+				{/if}
 			{/if}
 
 			<main class="flex min-w-0 flex-1 flex-col">

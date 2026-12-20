@@ -16,6 +16,11 @@
 	let text = $state('');
 	let textarea: HTMLTextAreaElement | undefined = $state();
 
+	// Touch keyboards have no Shift+Enter: there Enter starts a new line and
+	// the send button sends. Ctrl/Cmd+Enter still sends from a hardware keyboard.
+	const coarsePointer =
+		typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
+
 	let usedContext = $derived(app.context_budget?.tokensUsed ?? 0);
 	let contextLimit = $derived(app.effective_context_limit);
 	let contextPct = $derived(
@@ -39,13 +44,16 @@
 	}
 
 	function handleKey(e: KeyboardEvent) {
+		// An IME commit reports Enter too; it must not send the message.
+		if (e.isComposing) return;
 		// Ctrl/Cmd+Enter — send
 		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
 			e.preventDefault();
 			handleSubmit();
 		}
-		// Plain Enter without shift — send (chat convention)
-		if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+		// Plain Enter without shift — send (chat convention), unless a soft
+		// keyboard owns the key.
+		if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !coarsePointer) {
 			e.preventDefault();
 			handleSubmit();
 		}
@@ -76,6 +84,7 @@
 				bind:value={text}
 				oninput={autogrow}
 				onkeydown={handleKey}
+				enterkeyhint={coarsePointer ? 'enter' : 'send'}
 				placeholder={`Message ${app.active_character?.name ?? 'character'}…`}
 				rows="1"
 				disabled={app.is_generating}
@@ -117,7 +126,7 @@
 						type="button"
 						onclick={handleSubmit}
 						disabled={!text.trim()}
-						class="inline-flex size-[34px] shrink-0 items-center justify-center rounded-(--radius-md) bg-(--color-accent) text-(--color-accent-fg) transition-[background-color,transform] duration-150 hover:bg-(--color-accent-hover) active:scale-[0.98] active:bg-(--color-accent-active) disabled:cursor-not-allowed disabled:opacity-45"
+						class="inline-flex size-[34px] shrink-0 items-center justify-center rounded-(--radius-md) bg-(--color-accent) text-(--color-accent-fg) transition-[background-color,transform] duration-150 hover:bg-(--color-accent-hover) active:scale-[0.98] active:bg-(--color-accent-active) disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:size-10"
 						aria-label="Send"
 					>
 						<ArrowUp class="size-4" />
@@ -127,7 +136,11 @@
 		</div>
 
 		<div class="mt-2 text-center text-[10px] tracking-wider text-(--color-subtle) uppercase">
-			Enter to send · Shift+Enter for newline ·
+			{#if coarsePointer}
+				Enter for a new line · the send button sends ·
+			{:else}
+				Enter to send · Shift+Enter for newline ·
+			{/if}
 			<code class="font-mono text-[10px] normal-case">/steer</code> to instruct
 		</div>
 	</div>

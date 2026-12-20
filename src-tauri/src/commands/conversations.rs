@@ -135,7 +135,7 @@ pub async fn save_message(
     // Write-reconcile the message vector (skips when content is unchanged).
     spawn_embed_message(
         (*runtime).clone(),
-        db.sender(),
+        db.sender()?,
         message.conversation_id,
         message.id,
         message.content,
@@ -145,7 +145,7 @@ pub async fn save_message(
 
 #[tauri::command]
 pub async fn delete_message(db: State<'_, DbWorker>, id: String) -> Result<(), String> {
-    spawn_delete_embedding(db.sender(), id.clone());
+    spawn_delete_embedding(db.sender()?, id.clone());
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     db.send(DbCommand::DeleteMessage {
         id,
@@ -310,7 +310,7 @@ async fn semantic_message_search(
     use crate::ai::embeddings::db_call;
     use crate::service::vector::cosine_similarity;
 
-    let sender = db.sender();
+    let sender = db.sender()?;
     let runtime = runtime.inner().clone();
 
     let query_vector = tokio::time::timeout(

@@ -1,6 +1,6 @@
 {
   "name": "revelry-ui",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Revelry — AI roleplay desktop application UI (SvelteKit + Svelte 5 + Bits.ui)",
@@ -17,6 +17,10 @@
     "win:build": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc",
     "tauri:preview": "tauri build && tauri dev --no-watch",
     "tauri:check": "tauri info",
+    "android:init": "tauri android init",
+    "android:dev": "tauri android dev --target aarch64",
+    "android:apk": "tauri android build --target aarch64 --apk",
+    "android:aab": "tauri android build --target aarch64 --aab",
     "wdio": "wdio run ./wdio.conf.ts"
   },
   "devDependencies": {

@@ -125,7 +125,7 @@ pub async fn test_semantic_activation(
     // Embed the sample text as the "all roles" query. Time-boxed like the
     // chat path so an unreachable remote embedder (or a first local-model
     // download) can't hang the Lorebook editor's test UI forever.
-    let sender = db.sender();
+    let sender = db.sender()?;
     let runtime = (*runtime).clone();
     let query = tokio::time::timeout(
         std::time::Duration::from_secs(EMBED_TIMEOUT_SECS),

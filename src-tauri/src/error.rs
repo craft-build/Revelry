@@ -68,6 +68,12 @@ impl<T> From<std::sync::PoisonError<T>> for AppError {
     }
 }
 
+impl From<String> for AppError {
+    fn from(msg: String) -> Self {
+        Self::Other(msg)
+    }
+}
+
 impl serde::Serialize for AppError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

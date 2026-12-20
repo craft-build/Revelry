@@ -99,14 +99,14 @@ pub async fn save_lorebook_entry(
         .map_err(|e| e.to_string())?;
 
     // Write-reconcile the entry's vector (skips when content is unchanged).
-    spawn_embed_lorebook_entry((*runtime).clone(), db.sender(), saved.clone());
+    spawn_embed_lorebook_entry((*runtime).clone(), db.sender()?, saved.clone());
 
     Ok(saved)
 }
 
 #[tauri::command]
 pub async fn delete_lorebook_entry(db: State<'_, DbWorker>, id: String) -> Result<(), String> {
-    spawn_delete_embedding(db.sender(), id.clone());
+    spawn_delete_embedding(db.sender()?, id.clone());
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     db.send(DbCommand::DeleteLorebookEntry {
         id,

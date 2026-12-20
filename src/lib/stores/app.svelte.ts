@@ -144,7 +144,12 @@ class AppState {
   context_budget = $state<ContextBudget | null>(null);
 
   // ── UI state ───────────────────────────────────────────────────────────
-  sidebar_open = $state<boolean>(true);
+  // Below lg the sidebar is a drawer, so it starts closed there (tablets in
+  // portrait, phones); desktop windows keep it open.
+  sidebar_open = $state<boolean>(
+    typeof window === "undefined" ||
+      window.matchMedia("(width >= 64rem)").matches,
+  );
   character_search_query = $state<string>("");
   keyring_available = $state<boolean>(true);
   focus_provider_selector = $state<boolean>(false);

@@ -116,8 +116,8 @@
 	<title>{app.active_character?.name ?? 'Chat'} — Revelry</title>
 </svelte:head>
 
-<!-- Chat column + full-height Generation panel -->
-<div class="flex min-h-0 flex-1">
+<!-- Chat column + Generation panel (its own column on lg+, a drawer below) -->
+<div class="relative flex min-h-0 flex-1">
 	<div class="flex min-w-0 flex-1 flex-col">
 		<ChatHeader />
 
@@ -158,6 +158,12 @@
 		<MessageInput onsend={handleSend} oncancel={handleCancel} />
 	</div>
 	{#if app.generation_panel_open}
+		<button
+			type="button"
+			class="absolute inset-0 z-30 bg-black/60 backdrop-blur-[20px] lg:hidden"
+			aria-label="Close generation panel"
+			onclick={() => (app.generation_panel_open = false)}
+		></button>
 		<GenerationPanel />
 	{/if}
 </div>

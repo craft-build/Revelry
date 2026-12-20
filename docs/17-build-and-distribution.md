@@ -25,6 +25,20 @@
 - Rust: `winget install Rustlang.Rustup`
 - Bun: `powershell -c "irm bun.sh/install.ps1 | iex"`
 
+### Android
+
+- The [Tauri v2 Android prerequisites](https://v2.tauri.app/start/prerequisites/#android): Android Studio (or the SDK command-line tools), an NDK (side by side), and a JDK 17–21.
+- SDK packages the generated project compiles against: `platforms;android-37` and `build-tools;37.0.0` (Gradle installs missing ones itself when the licenses are accepted).
+- Environment variables the Tauri CLI reads: `ANDROID_HOME`, `NDK_HOME`, `JAVA_HOME`. On macOS with Homebrew:
+
+  ```sh
+  export ANDROID_HOME=$HOME/Library/Android/sdk
+  export NDK_HOME=$(brew --prefix)/share/android-ndk
+  export JAVA_HOME=$(brew --prefix)/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+  ```
+
+- Rust targets: `rustup target add aarch64-linux-android` (add `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` for a universal APK).
+
 ## Building Locally
 
 ```bash
@@ -43,6 +57,25 @@ Build outputs:
 - **macOS:** `src-tauri/target/release/bundle/dmg/Revelry_0.1.0_x64.dmg`
 - **Linux:** `src-tauri/target/release/bundle/appimage/Revelry_0.1.0_amd64.AppImage`
 - **Windows:** `src-tauri/target/release/bundle/nsis/Revelry_0.1.0_x64-setup.exe`
+
+### Android tablets
+
+The Android Studio project in `src-tauri/gen/android` is checked in; `bun run android:init` only regenerates it when it is missing. Build and install on a connected tablet or emulator:
+
+```bash
+bun run android:dev   # dev build with hot reload (debug-signed)
+bun run android:apk   # src-tauri/gen/android/app/build/outputs/apk/universal/release/
+bun run android:aab   # Play Store bundle under .../outputs/bundle/universalRelease/
+```
+
+All three build the `aarch64` target, which covers every arm64 tablet. Android refuses to install an unsigned APK with nothing but "App not installed", so release builds are signed from `src-tauri/gen/android/app/keystore.properties` (gitignored) when it exists — create it once with `./scripts/android-keystore.sh`, which generates `gen/android/revelry-release.jks` and the properties file. Without it Gradle writes `app-universal-release-unsigned.apk` instead. Back the keystore up: every Play Store update must be signed with the same key. For a Rust-only check without Gradle, source `scripts/android-env.sh` first so cargo picks up the NDK compilers:
+
+```bash
+. ./scripts/android-env.sh
+(cd src-tauri && cargo check --target aarch64-linux-android)
+```
+
+What is Android-specific in the code is summarised in `AGENTS.md` → “Android tablets”: paths and database start-up, the Keystore-backed key store, `content://` file IO, and the sub-`lg` drawer layout.
 
 ## CI/CD Pipeline
 
@@ -81,5 +114,5 @@ This release is unsigned. Users will see OS warnings on first launch:
 ### Platform Notes
 
 - **SQLite:** Statically compiled via rusqlite `bundled` feature — no external dependency
-- **WebView:** Tauri uses the system WebView (WebKit on macOS/Linux, WebView2 on Windows)
-- **Icons:** All icon formats (PNG, ICO, ICNS) bundled in `src-tauri/icons/`
+- **WebView:** Tauri uses the system WebView (WebKit on macOS/Linux, WebView2 on Windows, Android System WebView on Android — tablets need a current one; the app targets minSdk 24)
+- **Icons:** All icon formats (PNG, ICO, ICNS) bundled in `src-tauri/icons/`; the Android mipmaps in `src-tauri/icons/android` are copied into `gen/android/app/src/main/res`

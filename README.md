@@ -84,20 +84,31 @@ Cross-compile for Windows from other platforms:
 bun run win:build
 ```
 
+Android tablets (arm64) — needs the [Tauri Android prerequisites](https://v2.tauri.app/start/prerequisites/#android) (`ANDROID_HOME`, `NDK_HOME`, `JAVA_HOME`), `rustup target add aarch64-linux-android`, and a one-time `./scripts/android-keystore.sh` for release signing (Android won't install an unsigned APK):
+
+```sh
+bun run android:apk   # signed release APK from src-tauri/gen/android
+bun run android:dev   # on a connected tablet or emulator
+```
+
+See `docs/17-build-and-distribution.md` for details.
+
 ## Commands
 
-| Command           | Description                              |
-| ----------------- | ---------------------------------------- |
-| `bun dev`         | Start frontend dev server (mock backend) |
-| `bun run build`   | Production frontend build                |
-| `bun run check`   | Type-check with svelte-check             |
-| `bun run format`  | Format all files with Prettier           |
-| `bun run lint`    | Check formatting                         |
-| `bun tauri dev`   | Start Tauri dev mode (full stack)        |
-| `bun tauri build` | Production desktop build                 |
-| `cargo check`     | Type-check Rust (from `src-tauri/`)      |
-| `cargo test`      | Run Rust tests (from `src-tauri/`)       |
-| `cargo clippy`    | Lint Rust code (from `src-tauri/`)       |
+| Command               | Description                              |
+| --------------------- | ---------------------------------------- |
+| `bun dev`             | Start frontend dev server (mock backend) |
+| `bun run build`       | Production frontend build                |
+| `bun run check`       | Type-check with svelte-check             |
+| `bun run format`      | Format all files with Prettier           |
+| `bun run lint`        | Check formatting                         |
+| `bun tauri dev`       | Start Tauri dev mode (full stack)        |
+| `bun tauri build`     | Production desktop build                 |
+| `bun run android:dev` | Android dev build on a device/emulator   |
+| `bun run android:apk` | Android APK (arm64 tablets)              |
+| `cargo check`         | Type-check Rust (from `src-tauri/`)      |
+| `cargo test`          | Run Rust tests (from `src-tauri/`)       |
+| `cargo clippy`        | Lint Rust code (from `src-tauri/`)       |
 
 ## Architecture
 

@@ -8,7 +8,7 @@
 ## Project Overview
 
 **Package name:** `revelry`
-**What it is:** AI roleplay desktop application — a Tauri v2 app with a SvelteKit frontend and a Rust backend communicating via Tauri IPC.
+**What it is:** AI roleplay application for desktop and Android tablets — a Tauri v2 app with a SvelteKit frontend and a Rust backend communicating via Tauri IPC.
 **Design spec:** v2.0 (documented in `docs/`). **Visual design:** v2 "Night fox" (see [Styling System](#styling-system)). `docs/` still describes an older Geist/Fraunces + teal look; `src/app.css` is the source of truth for visuals.
 
 The app is a single-page application (SSR disabled) built with SvelteKit 2 + Svelte 5 runes for the UI, and Rust (Tauri v2) for the backend. The Rust backend handles all data persistence (SQLite), API key management (OS keyring), LLM API calls (via Animist 0.10), and file I/O. The frontend communicates with the backend exclusively through typed `invoke()` calls and `Channel` streams.
@@ -78,6 +78,26 @@ bun tauri dev    # Start Tauri dev mode (Rust + frontend together)
 bun tauri build  # Production build of the full desktop app
 ```
 
+### Android tablets
+
+The same Rust binary runs on Android (arm64 tablets). What differs from desktop, and why:
+
+- **Paths and startup order.** `platform::init` runs in `setup`. Desktop resolves paths through `dirs` immediately; Android asks Tauri's Kotlin path plugin, which answers on the Android main looper — a blocking call from the `setup` thread would deadlock, so the lookup and `DbWorker::start` run on a helper thread and the app manages a `DbWorker::pending()` whose `send`/`sender` block until `bind`. Never call `app.path()` on the Android main thread, and never touch `dirs::` for app data — use `platform::get()`.
+- **Secrets.** Android has no keyring crate store; `secrets` switches to `android-native-keyring-store` (SharedPreferences encrypted under an Android Keystore key, ndk-context initialised by tao). API keys still never touch the database.
+- **User files.** The dialog plugin returns `content://` URIs instead of paths. `card_io` and `avatars` go through `platform::UserFile`, which opens those through the fs plugin and treats plain paths exactly as before; card format falls back to the PNG magic bytes when the name carries no extension.
+- **Window.** `gen/android/.../MainActivity.kt` pads the content view for system bars, cutouts and the IME (edge-to-edge is mandatory at targetSdk 35+) and lets the back gesture walk the webview history.
+- **Cargo.** `keyring` and `tauri-plugin-webdriver-automation` are desktop-only target dependencies; `android-native-keyring-store` is Android-only. Keep new platform-specific deps in `[target.'cfg(...)'.dependencies]`, not in the shared list.
+  One-time: `rustup target add aarch64-linux-android` (plus `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` for an universal APK), an Android SDK with `platforms;android-37` and `build-tools;37.0.0`, an NDK (`NDK_HOME`), a JDK 17–21 (`JAVA_HOME`), and `./scripts/android-keystore.sh` for the release signing key (without it the release APK is unsigned and Android says only "App not installed"). The Android Studio project lives in `src-tauri/gen/android` and is checked in; `bun run android:init` regenerates it only if it is missing.
+
+```sh
+export ANDROID_HOME=~/Library/Android/sdk NDK_HOME=$(brew --prefix)/share/android-ndk \
+       JAVA_HOME=$(brew --prefix)/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home  # macOS/Homebrew defaults
+bun run android:dev   # tauri android dev --target aarch64 (device or emulator)
+bun run android:apk   # signed release APK when gen/android/app/keystore.properties exists
+bun run android:aab   # Play Store bundle
+. ./scripts/android-env.sh && cd src-tauri && cargo check --target aarch64-linux-android  # Rust only
+```
+
 ---
 
 ## Architecture
@@ -118,6 +138,7 @@ src-tauri/src/
 ├── lib.rs                  # Tauri builder — registers managed state + invoke handler
 ├── main.rs                 # Entry point
 ├── error.rs                # AppError enum (thiserror) — all command errors flow through this
+├── platform.rs             # Startup: app paths (dirs on desktop, Tauri path plugin on Android), user-chosen file IO (content:// URIs), DB kick-off
 ├── commands/               # Tauri IPC command handlers (one file per domain)
 │   ├── mod.rs              # Re-exports all command modules
 │   ├── characters.rs       # Character CRUD + search
@@ -171,8 +192,10 @@ src-tauri/src/
 │   ├── embeddings.rs       # Derived vector index queries (semantic activation/recall/search)
 │   └── <domain>.rs         # Per-domain queries (characters, conversations, lorebook, …)
 └── secrets/
-    └── mod.rs              # KeyringStore — OS keychain for API keys
+    └── mod.rs              # KeyringStore — OS keychain for API keys (Android Keystore store on Android)
 ```
+
+The Android Studio project lives in `src-tauri/gen/android/` (checked in; `tauri android init` regenerates it). Per-build files there — `jniLibs/*.so`, `tauri.properties`, `tauri.build.gradle.kts` — are gitignored.
 
 ### Key backend patterns
 
@@ -218,6 +241,19 @@ export async function someCommand(...): Promise<T> {
 ```
 
 **Not all functions have mock fallbacks.** Commands that don't have mocks will throw if called in dev mode. This is acceptable for features that require the backend (e.g., keyring operations, file I/O). Add mocks only for features that should be usable during frontend-only development.
+
+### Android tablets
+
+The same Rust binary runs on Android (arm64 tablets). What differs from desktop, and why:
+
+- **Paths and startup order.** `platform::init` runs in `setup`. Desktop resolves paths through `dirs` immediately; Android asks Tauri's Kotlin path plugin, which answers on the Android main looper — a blocking call from the `setup` thread would deadlock, so the lookup and `DbWorker::start` run on a helper thread and the app manages a `DbWorker::pending()` whose `send`/`sender` block until `bind`. Never call `app.path()` on the Android main thread, and never use `dirs::` for app data — go through `platform::get()`.
+- **Secrets.** Android has no `keyring` store; `secrets` switches to `android-native-keyring-store` (SharedPreferences encrypted under an Android Keystore key; tao initialises the ndk-context it reads). API keys still never touch the database.
+- **TLS.** reqwest verifies HTTPS with `rustls-platform-verifier`, which on Android calls a Kotlin component over JNI. `platform::init_tls_verifier` hands it the VM, activity and class loader before anything touches the network (otherwise the first handshake panics), and `gen/android/app/build.gradle.kts` pins `org.rustls:rustls-platform-verifier` to the `rustls-platform-verifier-android` version in `Cargo.lock`. Bumping `rustls-platform-verifier` means checking that the matching Maven artifact exists.
+- **User files.** The dialog plugin returns `content://` URIs instead of paths. `card_io` and `avatars` go through `platform::UserFile`, which opens those through the fs plugin and treats plain paths exactly as before; the card format falls back to the PNG magic bytes when the name carries no extension.
+- **Window.** `gen/android/app/src/main/java/com/revelry/desktop/MainActivity.kt` pads the content view for system bars, cutouts and the IME (edge-to-edge is mandatory at targetSdk 35+) and lets the back gesture walk the webview history.
+- **Signing.** `gen/android/app/build.gradle.kts` reads the gitignored `keystore.properties` next to it (`scripts/android-keystore.sh` writes both it and `revelry-release.jks`) and signs the release build; `app-universal-release-unsigned.apk` means the file is missing. Android Kotlin DSL evaluates `android {}` in file order, so anything it reads must be declared above it.
+- **Layout.** Below the `lg` breakpoint (64rem — tablets in portrait) the conversation sidebar and the Generation panel are drawers over the content with a scrim, and the sidebar starts closed; `lg` and up keep the desktop columns. Hover-only controls (message actions, row menus) also show on `pointer-coarse` devices, and the composer treats Enter as a newline there because soft keyboards have no Shift+Enter.
+- **Cargo.** `keyring` and `tauri-plugin-webdriver-automation` are desktop-only target dependencies; `android-native-keyring-store` is Android-only. Put new platform-specific deps in `[target.'cfg(...)'.dependencies]`, not in the shared list.
 
 ---
 
@@ -423,7 +459,7 @@ shadow-(--shadow-glow)     → box-shadow: var(--shadow-glow)
 
 ### Layout
 
-48px app header (logo + centred Chat / Library / Settings tabs), 288px collapsible conversation sidebar grouped Today / This week / Earlier (F9), 60px chat header, centred 80ch chat column, a **floating composer** (persona + model chips, mini context meter, send) with the hint line beneath, and a 288px right-hand Generation panel. The body never scrolls.
+48px app header (logo + centred Chat / Library / Settings tabs), 288px collapsible conversation sidebar grouped Today / This week / Earlier (F9), 60px chat header, centred 80ch chat column, a **floating composer** (persona + model chips, mini context meter, send) with the hint line beneath, and a 288px right-hand Generation panel. The body never scrolls. Below the `lg` breakpoint (64rem — tablets in portrait) the sidebar and the Generation panel become drawers over the content with a scrim instead of columns beside it.
 
 ### Fonts
 
@@ -630,3 +666,7 @@ All frontend types are in `src/lib/types/index.ts`. All backend domain types are
 19. **Animist prompt and provider boundaries.** See `docs/animist-migration.md` for provider support and upgrade behavior. Prompt assembly uses app-owned `PromptMessage` values mapped directly to Animist 0.10 user/assistant/system roles, preserving history positions and the separate preamble. Only Anthropic explicitly uses `SystemMessagePolicy::MoveToPreamble` because its API cannot represent at-depth instructions; compatible providers preserve system roles and positions on the wire. Use `stream_completion` for inference so bounded events are drained concurrently, including partial text on errors. Local ONNX models run on Animist's tract backend (`ai/embeddings/local.rs` holds the pinned registry); generic remote embeddings use Animist's OpenAI embedding protocol.
 
 20. **Reasoning level is clamped, never fatal.** Animist rejects `RequestOptions.thinking` values that the model's `ModelInfo` doesn't advertise, and Revelry builds that `ModelInfo` from `ProviderModelEntry.thinking` — leave it at the default and every model reads as "no reasoning". Resolve the level only through `domain::thinking::resolve_thinking_level` (conversation override → model default → off) and map it in `ai::providers::request_options`. Keep `src/lib/utils/thinking.ts` in sync with the Rust resolver; the Generation panel uses it to show what will actually be sent. Reasoning text is streamed as `thinking` chunks and counted, but never persisted or rendered. Capability comes from Anthropic/oMLX listings, the models.dev catalog (`ai::catalog::shared()`; wire its slice into every Animist config via `build_provider`, never call the network from `stream_completion`), or the user's per-model setting for local runtimes — in that order, and never overwrite a user's claim with the catalog.
+
+21. **Android has no OS keyring or filesystem paths from dialogs.** `keyring` is a desktop-only dependency; on Android `secrets` uses `android-native-keyring-store` (Keystore-encrypted SharedPreferences). File pickers return `content://` URIs — read and write user-chosen files through `platform::UserFile`, never `std::fs` on the raw string. App paths come from `platform::get()`, not `dirs::`; and nothing may block the Android main thread waiting on Tauri's path plugin (`DbWorker` is bound from a helper thread for that reason).
+
+22. **Touch layouts.** Controls revealed by hover must also be reachable on tablets: pair `group-hover:opacity-100` with `pointer-coarse:opacity-100`. `Enter` in the composer only sends on fine-pointer devices; soft keyboards get a newline and the send button. Check new panels in both the `lg` columns and the sub-`lg` drawer layout.

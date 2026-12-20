@@ -1,6 +1,6 @@
 [package]
 name = "revelry"
-version = "0.3.0"
+version = "0.4.0"
 description = "AI roleplay desktop application"
 license = "MIT"
 authors = ["Jarrett Tierney <akarifur@pm.me>"]
@@ -34,15 +34,32 @@ tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "fs", 
 tracing = "0.1"
 # Same reqwest line as animist so the models.dev catalog fetch shares its client.
 reqwest = { version = "0.13", features = ["json"] }
-keyring = "4.2"
-keyring-core = "1"
 animist = { version = "0.10", features = ["tract", "tract-metal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tiktoken-rs = "0.12"
 png = "0.18"
 base64 = "0.23"
 regex = "1"
+
+# Desktop-only: the OS keyring and the WebDriver bridge used by the e2e tests.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = "4.2"
+keyring-core = "1"
 tauri-plugin-webdriver-automation = "0.1.3"
+
+# Android has no OS keyring; the native store keeps secrets encrypted in
+# SharedPreferences under an Android Keystore key. Tauri's Android runtime
+# initializes the ndk-context it reads the app context from.
+#
+# reqwest verifies TLS through Android's trust manager, which lives in a
+# Kotlin component (see gen/android/app/build.gradle.kts) reached over JNI,
+# so the verifier is handed the JVM and activity at startup.
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "1"
+keyring-core = "1"
+jni = "0.22"
+ndk-context = "0.1"
+rustls-platform-verifier = "0.7"
 
 [lints.rust]
 dead_code = "allow"

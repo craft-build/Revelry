@@ -7,19 +7,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Android tablet builds. `bun run android:apk` and `bun run android:aab` package
+  the arm64 build through the checked-in `src-tauri/gen/android` project
+  (`bun run android:init` regenerates it). The Android activity pads the webview
+  for the system bars, display cutouts and the soft keyboard, and the back
+  gesture walks the webview history. On Android, app paths come from Tauri's
+  path plugin, API keys live in an Android Keystore-backed store, HTTPS is
+  verified against the Android trust store through the matching Kotlin
+  verifier component, and card and avatar import/export read and write the
+  `content://` URIs the system pickers return. Release APKs and AABs are signed
+  from a gitignored `keystore.properties` that `scripts/android-keystore.sh`
+  creates, so the artifact installs instead of failing with "App not installed".
+  Below the `lg` breakpoint the conversation sidebar and the Generation panel
+  become drawers with a scrim, hover-only controls also show on touch devices,
+  and the composer's Enter key inserts a newline on soft keyboards.
+
+## [0.4.0]
+
+### Added
+
+- Per-conversation reasoning level. The Generation panel gets a Thinking
+  select (off, adaptive, low, medium, high, xhigh, or max); each turn resolves
+  the conversation's choice → the model's default → off, then clamps to the
+  efforts the model actually advertises so a request never fails over an
+  unsupported level. Streaming replies show a "Thinking…" indicator and
+  finished messages carry a "Reasoned · N tokens" badge; reasoning text is
+  streamed and counted but never persisted or rendered. Character generation,
+  story summaries, and memory consolidation keep sending `off`.
+- Reasoning capability is reported per model. Anthropic and oMLX listings
+  carry it natively; OpenAI, Z.AI, Synthetic, and known compatible hosts
+  (OpenRouter, DeepSeek, Groq, xAI, Mistral, Perplexity) get it from the
+  models.dev catalog, fetched once a day and cached on disk, with saved
+  entries enriched in place. Ollama, llama.cpp, and oMLX have no catalog
+  entries, so the provider editor exposes a per-model Reasoning control.
+- Consolidated character memory. A per-character memory merges the rolling
+  summaries of every conversation with that character. It regenerates in the
+  background once story summaries refresh (at least two eligible chats, and
+  ten minutes since the last automatic run) or on demand via "Reflect now",
+  and is viewable and editable in a new dialog from the Library and the chat
+  header. It respects "start fresh" and forgotten-memory cutoffs, is injected
+  after the story summary within an eight percent budget, works without
+  embeddings, and is gated by the cross-conversation memory toggle — which
+  no longer requires embeddings to be configured.
+- Local embedding models run on Animist's tract backend: `bge-small-en-v1.5`
+  (default) and `all-MiniLM-L6-v2`, pinned to exact revisions, downloaded
+  once on first use into the platform cache directory and loaded offline
+  afterwards. Metal on Apple Silicon, CPU elsewhere. Asymmetric queries carry
+  their instruction while documents are embedded bare.
+- Lorebook activation eval set (12 entries, 16 scenes, two deliberate
+  recursion chains) with an offline test pinning the keyword leg and an
+  opt-in run against the local model — on bge-small the fixture scores
+  F1 0.97 at the 0.60 default threshold (precision 0.94, recall 1.00).
+
 ### Changed
 
-- Replaced rig with Animist 0.6.0 for inference, model discovery, and remote
-  embedding protocols. Local ONNX embeddings now use fastembed directly.
-- Provider creation now offers OpenAI, Anthropic, Ollama, Synthetic, llama.cpp,
-  oMLX, Z.AI Coding Plan, and custom OpenAI-compatible endpoints. Legacy provider
-  records and keychain entries remain intact, but unsupported inference types
-  must be replaced with a supported provider or custom endpoint.
+- Replaced rig with Animist for inference, model discovery, and remote
+  embedding protocols, and moved local ONNX embeddings onto Animist's tract
+  backend (fastembed is gone). Revelry builds against Animist 0.10, which
+  requires Rust 1.95 or later. Provider creation offers OpenAI, Anthropic,
+  Ollama, Synthetic, llama.cpp, oMLX, Z.AI Coding Plan, and custom
+  OpenAI-compatible endpoints; legacy provider records and keychain entries
+  remain intact, but unsupported inference types must be replaced with a
+  supported provider or custom endpoint. See `docs/animist-migration.md`.
+- Local embedding model keys now include the Animist release and weights
+  revision (`local:animist-0.10/bge-small-en-v1.5@5c38ec7`), so vectors from
+  the previous runtime are dropped and the index rebuilds once on first use
+  instead of silently mixing embedding spaces. The retired nomic model is no
+  longer selectable.
 - System messages (including at-depth lore, steering, and post-history
-  instructions) retain their roles and positions through Animist 0.6.0 on
-  OpenAI-compatible APIs. Anthropic explicitly retains the privileged-preamble
-  fallback because its API does not support at-depth system messages.
-  See `docs/animist-migration.md`.
+  instructions) retain their roles and positions on OpenAI-compatible APIs.
+  Anthropic explicitly retains the privileged-preamble fallback because its
+  API cannot represent at-depth instructions.
+- Chat, character generation, and background summaries share one Animist
+  streaming path: a bounded event channel is drained concurrently with the
+  HTTP exchange, partial text is kept when a provider errors or the stream is
+  cancelled, truncated streams are reported as failures rather than
+  completions, and output-limit stops map to the existing `length` metadata.
+  Tauri event names and payloads are unchanged apart from the new `thinking`
+  chunk and reasoning-token info on `complete`.
+- Hybrid conversation search fuses lexical and semantic hits with
+  reciprocal-rank fusion instead of appending semantic results after the FTS
+  list, and ranks conversations rather than messages in the semantic leg.
+  Each result keeps its own rank and match type.
+- Bumped dependencies in both layers — rusqlite 0.43, rusqlite_migration 2.9,
+  jiff 1.1, keyring 4.2, Tauri CLI 2.13, Svelte 5.61, Vite 8.4, bits-ui 2.24.
+
+### Fixed
+
+- The persona switcher caps its list and scrolls instead of growing
+  off-screen, so every persona is reachable with a large library.
+- Schema migration tests compile again after the rusqlite bump.
 
 ## [0.3.0]
 
@@ -181,6 +260,9 @@ Tauri v2, SvelteKit 2 + Svelte 5, and a Rust backend.
 - Markdown rendering is partial (naive asterisk-to-italic only; no full parser).
 - Vault mode is not yet implemented.
 
-[Unreleased]: https://github.com/craft-build/Revelry/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/craft-build/Revelry/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/craft-build/Revelry/releases/tag/v0.4.0
+[0.3.0]: https://github.com/craft-build/Revelry/releases/tag/v0.3.0
+[0.2.1]: https://github.com/craft-build/Revelry/releases/tag/v0.2.1
 [0.2.0]: https://github.com/craft-build/Revelry/releases/tag/v0.2.0
 [0.1.0]: https://github.com/craft-build/Revelry/releases/tag/v0.1.0

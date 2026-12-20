@@ -1,5 +1,4 @@
 use anyhow::Result;
-use keyring::v1::Entry;
 
 /// Manages API keys in the OS-native credential store.
 ///
@@ -7,21 +6,67 @@ use keyring::v1::Entry;
 /// GNOME Keyring/Secret Service, Windows Credential Manager) and NEVER in
 /// the database. This is a core security invariant (PROV-04).
 ///
+/// Android has none of those stores, so keys go through the Android-native
+/// keyring store instead: encrypted in the app's SharedPreferences under a
+/// key that never leaves the Android Keystore.
+///
 /// All keyring operations are synchronous and MUST run via
 /// `tokio::task::spawn_blocking()` to avoid blocking the Tauri async runtime.
 pub struct KeyringStore;
+
+#[cfg(not(target_os = "android"))]
+type Entry = keyring::v1::Entry;
+#[cfg(target_os = "android")]
+type Entry = keyring_core::Entry;
+
+/// The Android-native store needs an explicit handle rather than the
+/// process-wide default the desktop stores pick for themselves.
+#[cfg(target_os = "android")]
+mod android_store {
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock};
+
+    use keyring_core::{CredentialStore, Entry};
+
+    static STORE: OnceLock<Result<Arc<CredentialStore>, String>> = OnceLock::new();
+
+    pub fn entry(service: &str, user: &str) -> anyhow::Result<Entry> {
+        let store = STORE
+            .get_or_init(|| {
+                android_native_keyring_store::Store::new_with_configuration(&HashMap::from([(
+                    "name", "revelry",
+                )]))
+                .map(|store| store as Arc<CredentialStore>)
+                .map_err(|error| error.to_string())
+            })
+            .clone()
+            .map_err(anyhow::Error::msg)?;
+        Ok(Entry::new_in_store(&store, service, user)?)
+    }
+}
+
+#[cfg(target_os = "android")]
+use android_store::entry as new_entry;
+
+#[cfg(not(target_os = "android"))]
+fn new_entry(service: &str, user: &str) -> Result<Entry> {
+    Ok(Entry::new(service, user)?)
+}
 
 impl KeyringStore {
     /// Service name used as the keyring namespace.
     /// All Revelry API keys are stored under this service.
     const SERVICE_NAME: &'static str = "revelry";
 
+    fn entry(provider_id: &str) -> Result<Entry> {
+        new_entry(Self::SERVICE_NAME, provider_id)
+    }
+
     /// Saves an API key to the OS keychain for the given provider ID.
     ///
     /// If an entry already exists for this provider, it will be overwritten.
     pub fn save_key(provider_id: &str, api_key: &str) -> Result<()> {
-        let entry = Entry::new(Self::SERVICE_NAME, provider_id)?;
-        entry.set_password(api_key)?;
+        Self::entry(provider_id)?.set_password(api_key)?;
         Ok(())
     }
 
@@ -30,9 +75,7 @@ impl KeyringStore {
     /// Returns an error if no key exists for this provider or if the
     /// keychain is unavailable (e.g., headless Linux without a credential manager).
     pub fn load_key(provider_id: &str) -> Result<String> {
-        let entry = Entry::new(Self::SERVICE_NAME, provider_id)?;
-        let password = entry.get_password()?;
-        Ok(password)
+        Ok(Self::entry(provider_id)?.get_password()?)
     }
 
     /// Local servers may run unauthenticated, but use a saved key when present.
@@ -55,8 +98,7 @@ impl KeyringStore {
     /// Returns an error if no entry exists. Deleting a non-existent entry
     /// returns a `NoEntry` error from the keyring crate.
     pub fn delete_key(provider_id: &str) -> Result<()> {
-        let entry = Entry::new(Self::SERVICE_NAME, provider_id)?;
-        entry.delete_credential()?;
+        Self::entry(provider_id)?.delete_credential()?;
         Ok(())
     }
 
@@ -68,7 +110,7 @@ impl KeyringStore {
     /// in settings if unavailable.
     pub fn is_available() -> bool {
         let test_user = "__keyring_test__";
-        if let Ok(entry) = Entry::new(Self::SERVICE_NAME, test_user) {
+        if let Ok(entry) = Self::entry(test_user) {
             if entry.set_password("availability-check").is_ok() {
                 // Verify we can read it back
                 if entry.get_password().is_ok() {
@@ -83,7 +125,7 @@ impl KeyringStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
     use uuid::Uuid;

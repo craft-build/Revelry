@@ -142,7 +142,7 @@
 							<button
 								type="button"
 								onclick={(e) => { e.stopPropagation(); handleDelete(branch.id); }}
-								class="size-5 shrink-0 inline-flex items-center justify-center rounded-(--radius-sm) text-(--color-subtle) opacity-0 group-hover:opacity-100 hover:text-(--color-destructive) hover:bg-(--color-surface-hover)"
+								class="size-5 shrink-0 inline-flex items-center justify-center rounded-(--radius-sm) text-(--color-subtle) opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 hover:text-(--color-destructive) hover:bg-(--color-surface-hover)"
 								aria-label="Delete branch"
 							>
 								<Trash2 class="size-3" />

@@ -15,8 +15,6 @@ use tokio::sync::OnceCell;
 use crate::domain::provider::ProviderType;
 use crate::domain::thinking::ModelThinking;
 
-/// Cache file holding the normalized models.dev document.
-const CACHE_FILE: &str = "models-dev-catalog.json";
 /// How long a cached catalog is served without a refresh.
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a refresh fetch may take before the cached copy stands.
@@ -154,6 +152,12 @@ async fn save(path: &Path, catalog: &Catalog) {
     if catalog.providers.is_empty() {
         return;
     }
+    if let Some(parent) = path.parent() {
+        if let Err(error) = tokio::fs::create_dir_all(parent).await {
+            tracing::warn!(%error, "creating the models.dev catalog directory failed");
+            return;
+        }
+    }
     if let Ok(bytes) = serde_json::to_vec(catalog) {
         if let Err(error) = tokio::fs::write(path, &bytes).await {
             tracing::warn!(%error, "saving the models.dev catalog failed");
@@ -182,9 +186,9 @@ async fn fresh(path: &Path) -> bool {
 }
 
 fn cache_path() -> Option<PathBuf> {
-    dirs::cache_dir()
-        .or_else(dirs::data_dir)
-        .map(|dir| dir.join("com.revelry.desktop").join(CACHE_FILE))
+    crate::platform::get()
+        .ok()
+        .map(|paths| paths.catalog_cache_path())
 }
 
 #[cfg(test)]

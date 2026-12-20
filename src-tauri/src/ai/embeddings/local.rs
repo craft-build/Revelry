@@ -78,11 +78,11 @@ pub fn local_model_from_key(key: &str) -> Option<&'static LocalModel> {
     LOCAL_MODELS.iter().find(|model| model.key == key)
 }
 
-/// `dirs::cache_dir()/revelry/embeddings/<key>/` — where a model's artifacts live.
+/// The cache directory's `embeddings/<key>/` — where a model's artifacts live.
 pub fn model_cache_dir(model: &LocalModel) -> Result<PathBuf, String> {
-    let base = dirs::cache_dir()
-        .ok_or_else(|| "Could not determine the platform cache directory".to_string())?;
-    Ok(base.join("revelry").join("embeddings").join(model.key))
+    crate::platform::get()
+        .map(|paths| paths.embedding_model_dir(model.key))
+        .map_err(|error| error.to_string())
 }
 
 /// Resolved artifact paths for a model.

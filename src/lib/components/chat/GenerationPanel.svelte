@@ -111,7 +111,11 @@
 </script>
 
 <aside
-	class="flex w-72 shrink-0 flex-col border-l border-(--color-border) bg-(--color-surface)"
+	class={cn(
+		'flex w-72 flex-col border-l border-(--color-border) bg-(--color-surface)',
+		// Below lg the panel slides over the chat; lg and up it takes its own column.
+		'max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:shadow-lg lg:shrink-0'
+	)}
 >
 	<!-- Header -->
 	<div class="flex h-[60px] shrink-0 items-center justify-between border-b border-(--color-border) px-4">

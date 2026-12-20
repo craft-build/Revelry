@@ -1,9 +1,10 @@
 # Rust build artifacts
 /target/
 .pi
-# Tauri build artifacts
+# Tauri build artifacts. gen/android is the Android Studio project and is
+# checked in; only the generated schemas and per-build files are ignored.
 src-tauri/target/
-src-tauri/gen/
+src-tauri/gen/schemas/
 build/
 node_modules
 # IDE

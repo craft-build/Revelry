@@ -566,7 +566,7 @@
 								<button
 									type="button"
 									onclick={(e) => { e.stopPropagation(); handleDeleteEntry(entry.id); }}
-									class="mt-0.5 shrink-0 rounded-(--radius-sm) p-1 text-(--color-subtle) opacity-0 transition-opacity hover:bg-(--color-destructive)/10 hover:text-(--color-destructive) group-hover/entry:opacity-100"
+									class="mt-0.5 shrink-0 rounded-(--radius-sm) p-1 text-(--color-subtle) opacity-0 transition-opacity hover:bg-(--color-destructive)/10 hover:text-(--color-destructive) group-hover/entry:opacity-100 pointer-coarse:opacity-100"
 									aria-label="Delete entry"
 								>
 									<Trash2 class="size-3.5" />

@@ -3,46 +3,27 @@ mod commands;
 mod db;
 mod domain;
 mod error;
+mod platform;
 mod secrets;
 mod service;
 
 use db::DbWorker;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let data_dir = match dirs::data_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("FATAL: Could not determine platform data directory");
-            std::process::exit(1);
-        }
-    };
-    let db_path = data_dir.join("com.revelry.desktop").join("revelry.db");
-
-    let db_worker = DbWorker::start(db_path.clone()).unwrap_or_else(|e| {
-        eprintln!(
-            "FATAL: Failed to start database worker at {:?}: {}",
-            db_path, e
-        );
-        std::process::exit(1);
-    });
-
-    // Keyring 4.1+ initializes lazily on first Entry::new(); no explicit
-    // store init/release is needed. Keyring availability is checked per-call
-    // via KeyringStore::is_available().
-
-    let mut builder = tauri::Builder::default();
-    #[cfg(debug_assertions)]
-    {
-        builder = builder.plugin(tauri_plugin_webdriver_automation::init());
-    }
+    let builder = tauri::Builder::default();
+    #[cfg(all(debug_assertions, desktop))]
+    let builder = builder.plugin(tauri_plugin_webdriver_automation::init());
     builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .manage(db_worker)
+        // Bound to its database in `setup`: on desktop that is immediate,
+        // on Android it waits for the Kotlin path plugin (see `platform`).
+        .manage(DbWorker::pending())
         .manage(commands::chat::CancelState {
             token: std::sync::Mutex::new(None),
         })
@@ -128,12 +109,19 @@ pub fn run() {
             commands::generate::generate_character,
             commands::generate::stop_character_generation,
         ])
-        .setup(|_| {
-            // Warm the models.dev catalog so reasoning capability is known
-            // before the first chat or model lookup needs it.
-            tauri::async_runtime::spawn(async {
-                ai::catalog::shared().await;
-            });
+        .setup(|app| {
+            // Paths first, then the database, then everything that caches to
+            // disk: warm the models.dev catalog so reasoning capability is
+            // known before the first chat or model lookup needs it.
+            platform::init(
+                app.handle(),
+                app.state::<DbWorker>().inner().clone(),
+                || {
+                    tauri::async_runtime::spawn(async {
+                        ai::catalog::shared().await;
+                    });
+                },
+            );
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -362,7 +362,7 @@ async fn load_chat_context(
     // fails open to None.
     let semantic = build_semantic_context(
         runtime,
-        &db.sender(),
+        &db.sender()?,
         character.as_ref(),
         &messages,
         &lorebook_entries,
@@ -371,7 +371,7 @@ async fn load_chat_context(
     .await;
 
     // 13. Memory-layer inputs (summary + recall vectors).
-    let memory = build_memory_input(runtime, &db.sender(), &conversation, &messages).await;
+    let memory = build_memory_input(runtime, &db.sender()?, &conversation, &messages).await;
 
     // 14. Reasoning level: conversation override → model default → Off, clamped
     // to what the model reports so a turn never fails over an unsupported effort.
@@ -692,11 +692,11 @@ fn make_post_stream_hook(
     provider: crate::domain::provider::ProviderConfig,
     active_model_name: String,
     api_key: String,
-) -> PostStreamHook {
-    let sender = db.sender();
+) -> Result<PostStreamHook, AppError> {
+    let sender = db.sender()?;
     let runtime = runtime.clone();
 
-    Box::new(move || {
+    Ok(Box::new(move || {
         tokio::spawn(async move {
             // Reload the branch view — the final content is persisted there.
             let messages: Vec<DomainMessage> =
@@ -801,7 +801,7 @@ fn make_post_stream_hook(
                 }
             }
         });
-    })
+    }))
 }
 
 /// Assembles a prompt using PromptEngine with budget awareness.
@@ -951,7 +951,7 @@ async fn save_assistant_placeholder(
             .map_err(|e| AppError::DbWorkerUnavailable(format!("DB worker dropped: {}", e)))?
             .map_err(|e| AppError::Database(e.to_string()))?;
     }
-    Ok(MessagePersistence::new(db.sender(), placeholder))
+    Ok(MessagePersistence::new(db.sender()?, placeholder))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1008,7 +1008,7 @@ pub async fn start_chat(
         // Write-reconcile the user message's vector (no-op without embeddings).
         spawn_embed_message(
             (*runtime).clone(),
-            db.sender(),
+            db.sender()?,
             conversation_id.clone(),
             message_id.clone(),
             content.clone(),
@@ -1134,7 +1134,7 @@ pub async fn start_chat(
         provider_config.clone(),
         ctx.active_model_name.clone(),
         api_key.clone(),
-    );
+    )?;
     tokio::spawn(async move {
         AiService::stream_chat(
             &provider_config,
@@ -1343,7 +1343,7 @@ pub async fn regenerate(
         provider_config.clone(),
         ctx.active_model_name.clone(),
         api_key.clone(),
-    );
+    )?;
     tokio::spawn(async move {
         AiService::stream_chat(
             &provider_config,
@@ -1424,7 +1424,7 @@ pub async fn edit_and_resend(
     // Re-embed the edited message (content_hash check skips no-change edits).
     spawn_embed_message(
         (*runtime).clone(),
-        db.sender(),
+        db.sender()?,
         conversation_id.clone(),
         message_id.clone(),
         new_content.clone(),
@@ -1519,7 +1519,7 @@ pub async fn edit_and_resend(
         provider_config.clone(),
         ctx.active_model_name.clone(),
         api_key.clone(),
-    );
+    )?;
     tokio::spawn(async move {
         AiService::stream_chat(
             &provider_config,

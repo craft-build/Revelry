@@ -1,40 +1,37 @@
 use crate::domain::character::CharacterCardV2;
 use crate::error::AppError;
+use crate::platform;
 use crate::service::card_io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 /// Import a character card from a file (PNG with embedded chara tEXt chunk or JSON).
 /// Returns the parsed CharacterCardV2 with a new UUID and normalized fields.
 #[tauri::command]
 pub async fn import_card(app: AppHandle, file_path: String) -> Result<CharacterCardV2, AppError> {
-    let path = PathBuf::from(&file_path);
-    if !path.exists() {
-        return Err(AppError::Validation(format!(
-            "File does not exist: {}",
-            file_path
-        )));
-    }
+    // Desktop paths carry their format in the extension; the content URIs
+    // Android's picker returns may not, so there the bytes decide.
+    let file = platform::UserFile::parse(&file_path);
+    let data = file
+        .read(&app)
+        .map_err(|e| AppError::other(format!("Could not read {file_path}: {e}")))?;
+    let ext = file.extension().unwrap_or_default();
+    let unnamed = ext.is_empty();
 
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let (character, avatar_bytes) = if ext == "png" {
-        let png_data = std::fs::read(&path)?;
-        card_io::import_from_png(&png_data)?
-    } else if ext == "json" {
-        let json_str = std::fs::read_to_string(&path)?;
-        let character = card_io::import_from_json(&json_str)?;
-        (character, None)
-    } else {
-        return Err(AppError::Validation(format!(
-            "Unsupported file format: .{}. Supported formats: .png, .json",
-            ext
-        )));
-    };
+    let (character, avatar_bytes) =
+        if ext == "png" || (unnamed && data.starts_with(b"\x89PNG\r\n\x1a\n")) {
+            card_io::import_from_png(&data)?
+        } else if ext == "json" || unnamed {
+            let json_str = String::from_utf8(data)
+                .map_err(|e| AppError::Validation(format!("Not a UTF-8 JSON file: {e}")))?;
+            let character = card_io::import_from_json(&json_str)?;
+            (character, None)
+        } else {
+            return Err(AppError::Validation(format!(
+                "Unsupported file format: .{}. Supported formats: .png, .json",
+                ext
+            )));
+        };
 
     // Save avatar if present (PNG import provides the image as avatar)
     let mut character = character;
@@ -74,39 +71,13 @@ pub async fn export_card(
 ) -> Result<(), AppError> {
     let save_path = PathBuf::from(&save_path);
 
-    // Security: validate file extension to prevent writing arbitrary file types
-    match save_path.extension().and_then(|e| e.to_str()) {
-        Some("png") => {}
-        Some(other) => {
-            return Err(AppError::Validation(format!(
-                "Invalid file extension: .{}. Only .png is allowed for card export",
-                other
-            )));
-        }
-        None => {
-            return Err(AppError::Validation(
-                "Save path must have a .png extension".to_string(),
-            ));
-        }
-    }
-
-    // Security: canonicalize parent directory to resolve `..` and symlinks
-    let parent = save_path
-        .parent()
-        .ok_or_else(|| AppError::validation("Save path has no parent directory"))?;
-    let canonical_parent = parent
-        .canonicalize()
-        .map_err(|e| AppError::Validation(format!("Invalid save directory: {}", e)))?;
-    let safe_save_path = canonical_parent.join(save_path.file_name().unwrap_or_default());
-
-    // Reject paths that resolve to sensitive system directories
-    let path_str = canonical_parent.to_string_lossy();
-    if path_str.starts_with("/etc")
-        || path_str.starts_with("/usr")
-        || path_str.starts_with("/System")
-    {
-        return Err(AppError::PathTraversal(canonical_parent));
-    }
+    // Android's save dialog returns a `content://` URI from the system
+    // document picker: no path to validate, written through the fs plugin.
+    let target = if save_path.to_string_lossy().starts_with("content://") {
+        platform::UserFile::ContentUri(save_path.to_string_lossy().into_owned())
+    } else {
+        validate_export_path(&save_path)?
+    };
 
     // Load the character from the database via DbWorker
     let db = app.state::<crate::db::DbWorker>();
@@ -139,7 +110,44 @@ pub async fn export_card(
     let png_data = card_io::export_to_png(&character, avatar_bytes.as_deref())?;
 
     // Write to the validated save path
-    std::fs::write(&safe_save_path, &png_data)?;
+    target.write(&app, &png_data)?;
 
     Ok(())
+}
+
+/// Security: accepts only `.png` and resolves `..` and symlink components
+/// by canonicalizing the parent directory, refusing sensitive system dirs.
+fn validate_export_path(save_path: &Path) -> Result<platform::UserFile, AppError> {
+    match save_path.extension().and_then(|e| e.to_str()) {
+        Some("png") => {}
+        Some(other) => {
+            return Err(AppError::Validation(format!(
+                "Invalid file extension: .{}. Only .png is allowed for card export",
+                other
+            )));
+        }
+        None => {
+            return Err(AppError::Validation(
+                "Save path must have a .png extension".to_string(),
+            ));
+        }
+    }
+
+    let parent = save_path
+        .parent()
+        .ok_or_else(|| AppError::validation("Save path has no parent directory"))?;
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|e| AppError::Validation(format!("Invalid save directory: {}", e)))?;
+    let safe_save_path = canonical_parent.join(save_path.file_name().unwrap_or_default());
+
+    let path_str = canonical_parent.to_string_lossy();
+    if path_str.starts_with("/etc")
+        || path_str.starts_with("/usr")
+        || path_str.starts_with("/System")
+    {
+        return Err(AppError::PathTraversal(canonical_parent));
+    }
+
+    Ok(platform::UserFile::Path(safe_save_path))
 }

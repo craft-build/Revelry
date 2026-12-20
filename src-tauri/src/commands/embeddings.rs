@@ -82,9 +82,9 @@ pub async fn set_embedding_config(
             .ok_or_else(|| format!("Unknown local embedding model: {model}"))?;
     }
 
-    embeddings::save_embedding_config(&db.sender(), &config).await?;
+    embeddings::save_embedding_config(&db.sender()?, &config).await?;
     runtime.invalidate();
-    embeddings::spawn_rebuild_index(runtime.inner().clone(), db.sender());
+    embeddings::spawn_rebuild_index(runtime.inner().clone(), db.sender()?);
     Ok(())
 }
 
@@ -161,7 +161,7 @@ pub async fn test_embedding(
     text: Option<String>,
 ) -> Result<EmbeddingTestResult, String> {
     let text = text.unwrap_or_else(|| "The fox runs through the night.".to_string());
-    let sender = db.sender();
+    let sender = db.sender()?;
     let runtime = (*runtime).clone();
 
     let started = std::time::Instant::now();
@@ -186,7 +186,7 @@ pub async fn rebuild_embedding_index(
     if runtime.rebuild_in_progress() {
         return Ok(()); // Already running.
     }
-    embeddings::spawn_rebuild_index(runtime.inner().clone(), db.sender());
+    embeddings::spawn_rebuild_index(runtime.inner().clone(), db.sender()?);
     Ok(())
 }
 
@@ -201,9 +201,9 @@ pub async fn set_conversation_memory_enabled(
     let key = embeddings::memory_disabled_key(&conversation_id);
     if enabled {
         // Absent = enabled; storing "false" keeps it simple and explicit.
-        embeddings::write_app_setting(&db.sender(), &key, "false").await
+        embeddings::write_app_setting(&db.sender()?, &key, "false").await
     } else {
-        embeddings::write_app_setting(&db.sender(), &key, "true").await
+        embeddings::write_app_setting(&db.sender()?, &key, "true").await
     }
 }
 
@@ -217,7 +217,7 @@ pub async fn set_character_memory_forgotten(
     character_id: String,
     forgotten: Option<bool>,
 ) -> Result<(), String> {
-    dream::apply_memory_forgotten(&db.sender(), &character_id, forgotten.unwrap_or(false)).await
+    dream::apply_memory_forgotten(&db.sender()?, &character_id, forgotten.unwrap_or(false)).await
 }
 
 /// A character's consolidated long-term memory note ("" = none).
@@ -227,7 +227,7 @@ pub async fn get_character_memory(
     character_id: String,
 ) -> Result<String, String> {
     Ok(embeddings::read_app_setting(
-        &db.sender(),
+        &db.sender()?,
         &embeddings::character_memory_key(&character_id),
     )
     .await?
@@ -242,7 +242,7 @@ pub async fn set_character_memory(
     content: String,
 ) -> Result<(), String> {
     embeddings::write_app_setting(
-        &db.sender(),
+        &db.sender()?,
         &embeddings::character_memory_key(&character_id),
         content.trim(),
     )
@@ -257,7 +257,7 @@ pub async fn dream_character_memory(
     db: State<'_, DbWorker>,
     character_id: String,
 ) -> Result<String, String> {
-    let sender = db.sender();
+    let sender = db.sender()?;
     let (provider, model_name) = dream::resolve_character_provider(&sender, &character_id)
         .await?
         .ok_or_else(|| {
@@ -286,7 +286,7 @@ pub async fn get_conversation_memory_enabled(
     conversation_id: String,
 ) -> Result<bool, String> {
     let key = embeddings::memory_disabled_key(&conversation_id);
-    let value = embeddings::read_app_setting(&db.sender(), &key).await?;
+    let value = embeddings::read_app_setting(&db.sender()?, &key).await?;
     Ok(value.as_deref() != Some("true"))
 }
 
@@ -306,7 +306,7 @@ pub async fn list_character_memory_forgotten(
 ) -> Result<Vec<CharacterMemoryForgotten>, String> {
     let prefix = embeddings::memory_forgotten_key("");
     let prefix = &prefix[..prefix.len() - 1]; // trailing ':' only
-    let rows = db_call(&db.sender(), |reply| DbCommand::LoadAppSettingsByPrefix {
+    let rows = db_call(&db.sender()?, |reply| DbCommand::LoadAppSettingsByPrefix {
         prefix: prefix.to_string(),
         reply,
     })

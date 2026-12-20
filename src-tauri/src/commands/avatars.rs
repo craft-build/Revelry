@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::platform;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
@@ -13,19 +14,10 @@ pub async fn upload_avatar(
     id: String,
     source_path: String,
 ) -> Result<String, AppError> {
-    let source = PathBuf::from(&source_path);
-    if !source.exists() {
-        return Err(AppError::Validation(format!(
-            "Source file does not exist: {}",
-            source_path
-        )));
-    }
-
-    let ext = source
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png")
-        .to_lowercase();
+    let source = platform::UserFile::parse(&source_path);
+    // Android's picker returns `content://` URIs that often carry no name;
+    // the dialog filter already restricted the choice to images.
+    let ext = source.extension().unwrap_or_else(|| "png".to_string());
 
     if !AVATAR_EXTENSIONS.contains(&ext.as_str()) {
         return Err(AppError::Validation(format!(
@@ -33,6 +25,10 @@ pub async fn upload_avatar(
             ext, AVATAR_EXTENSIONS
         )));
     }
+
+    let data = source
+        .read(&app)
+        .map_err(|e| AppError::other(format!("Could not read {source_path}: {e}")))?;
 
     let app_data = app
         .path()
@@ -56,10 +52,10 @@ pub async fn upload_avatar(
         }
     }
 
-    std::fs::copy(&source, &dest_path).map_err(|e| {
+    std::fs::write(&dest_path, &data).map_err(|e| {
         AppError::Io(std::io::Error::new(
             e.kind(),
-            format!("Failed to copy avatar: {}", e),
+            format!("Failed to save avatar: {}", e),
         ))
     })?;
 

@@ -64,7 +64,7 @@
 		<div
 			class="absolute inset-0 flex items-center justify-center rounded-full bg-black/0 transition-colors group-hover:bg-black/40"
 		>
-			<Camera class="size-5 text-white opacity-0 transition-opacity group-hover:opacity-100" />
+			<Camera class="size-5 text-white opacity-0 transition-opacity group-hover:opacity-100 pointer-coarse:opacity-100" />
 		</div>
 	{/if}
 </button>

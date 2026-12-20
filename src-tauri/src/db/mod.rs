@@ -356,11 +356,46 @@ pub enum DbCommand {
 /// Database worker running on a dedicated background thread.
 /// Owns the SQLite connection and processes all DB operations serially.
 /// This prevents main-thread blocking per PITFALLS.md Pitfall 3.
+///
+/// A worker is [`Clone`]; every clone shares one command channel. The
+/// channel may be attached late: on Android the database path is only known
+/// once the Kotlin path plugin answers (see [`crate::platform`]), so the
+/// app manages a [`pending`](Self::pending) worker and callers block in
+/// [`send`](Self::send) until [`bind`](Self::bind) delivers the database.
+#[derive(Clone)]
 pub struct DbWorker {
-    sender: std::sync::Mutex<mpsc::Sender<DbCommand>>,
+    shared: std::sync::Arc<DbShared>,
 }
 
+struct DbShared {
+    state: std::sync::Mutex<DbState>,
+    ready: std::sync::Condvar,
+}
+
+enum DbState {
+    Pending,
+    Ready(mpsc::Sender<DbCommand>),
+    Failed(String),
+}
+
+/// How long a caller waits for the database to come up before giving up.
+const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl DbWorker {
+    /// A worker whose database has not been started yet.
+    pub fn pending() -> Self {
+        Self::from_state(DbState::Pending)
+    }
+
+    fn from_state(state: DbState) -> Self {
+        Self {
+            shared: std::sync::Arc::new(DbShared {
+                state: std::sync::Mutex::new(state),
+                ready: std::sync::Condvar::new(),
+            }),
+        }
+    }
+
     /// Starts the DbWorker background thread.
     /// Creates the database directory if it doesn't exist, opens the connection,
     /// runs migrations, and seeds built-in presets.
@@ -409,16 +444,62 @@ impl DbWorker {
             tracing::info!("DbWorker thread shutting down");
         });
 
-        Ok(Self {
-            sender: std::sync::Mutex::new(sender),
-        })
+        Ok(Self::from_state(DbState::Ready(sender)))
+    }
+
+    /// Attaches this worker to the database described by `result`: either a
+    /// running [`DbWorker`] (which becomes inert) or the reason it could not
+    /// start. Waiting callers are released either way.
+    pub fn bind(&self, result: Result<Self, String>) {
+        let state = match result {
+            Ok(other) => {
+                let mut other_state = other.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                match std::mem::replace(&mut *other_state, DbState::Pending) {
+                    DbState::Ready(sender) => DbState::Ready(sender),
+                    DbState::Failed(error) => DbState::Failed(error),
+                    DbState::Pending => {
+                        DbState::Failed("the database was never started".to_string())
+                    }
+                }
+            }
+            Err(error) => DbState::Failed(error),
+        };
+
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = state;
+        drop(guard);
+        self.shared.ready.notify_all();
+    }
+
+    fn wait_for_sender(&self) -> Result<mpsc::Sender<DbCommand>, String> {
+        let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match &*guard {
+                DbState::Ready(sender) => return Ok(sender.clone()),
+                DbState::Failed(error) => {
+                    return Err(format!("The database is unavailable: {error}"))
+                }
+                DbState::Pending => {}
+            }
+            let (updated, timeout) = self
+                .shared
+                .ready
+                .wait_timeout(
+                    guard,
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                )
+                .unwrap_or_else(|e| e.into_inner());
+            guard = updated;
+            if timeout.timed_out() {
+                return Err("The database did not start in time".to_string());
+            }
+        }
     }
 
     /// Sends a command to the background thread.
     pub fn send(&self, cmd: DbCommand) -> Result<(), String> {
-        self.sender
-            .lock()
-            .map_err(|e| format!("DbWorker sender mutex poisoned: {}", e))?
+        self.wait_for_sender()?
             .send(cmd)
             .map_err(|e| format!("Failed to send DB command: {}", e))
     }
@@ -427,11 +508,8 @@ impl DbWorker {
     /// from outside the Tauri command layer (e.g. incremental persistence of
     /// streamed AI messages). The std mpsc channel is unbounded, so `send`
     /// never blocks.
-    pub fn sender(&self) -> mpsc::Sender<DbCommand> {
-        self.sender
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_else(|e| e.into_inner().clone())
+    pub fn sender(&self) -> Result<mpsc::Sender<DbCommand>, String> {
+        self.wait_for_sender()
     }
 
     /// Handles a single DbCommand on the background thread.

@@ -353,7 +353,7 @@
 		{#if !isError && !isEditing}
 			<div
 				class={cn(
-					'mt-0.5 flex gap-0.5 px-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100',
+					'mt-0.5 flex gap-0.5 px-1 opacity-0 transition-opacity group-hover:opacity-100 pointer-coarse:opacity-100 focus-within:opacity-100',
 					isUser ? 'flex-row-reverse' : 'flex-row'
 				)}
 			>

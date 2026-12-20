@@ -142,8 +142,13 @@
 
 <aside
 	class={cn(
-		'flex h-full shrink-0 flex-col border-r border-(--color-border) bg-(--color-surface)/70 backdrop-blur-[20px] transition-[transform,margin,opacity] duration-200 ease-in-out',
-		app.sidebar_open ? 'w-72 translate-x-0' : 'w-72 -translate-x-full -ml-72 border-r-0 opacity-0 pointer-events-none'
+		'flex w-72 flex-col border-r border-(--color-border) bg-(--color-surface)/70 backdrop-blur-[20px] transition-[transform,margin,opacity] duration-200 ease-in-out',
+		// Below lg the sidebar is a drawer over the content (tablets, portrait)
+		// rather than a column beside it; lg and up it keeps its place in flow.
+		'max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 lg:shrink-0',
+		app.sidebar_open
+			? 'translate-x-0 max-lg:shadow-lg'
+			: '-translate-x-full pointer-events-none lg:-ml-72 lg:border-r-0 lg:opacity-0'
 	)}
 >
 	<!-- New chat -->
@@ -360,7 +365,7 @@
 									</p>
 								</div>
 							</a>
-							<div class="absolute right-1 top-1 opacity-0 transition-opacity group-hover/conv:opacity-100">
+							<div class="absolute right-1 top-1 opacity-0 transition-opacity group-hover/conv:opacity-100 pointer-coarse:opacity-100">
 								<KebabMenu>
 									<KebabMenuItem
 										onclick={() => startRename(conv.id, conv.title)}

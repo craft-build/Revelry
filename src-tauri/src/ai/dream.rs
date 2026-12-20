@@ -509,7 +509,7 @@ mod tests {
     #[tokio::test]
     async fn dream_input_requires_the_toggle_and_only_summarized_included_chats() {
         let (worker, dir) = test_db();
-        let db = worker.sender();
+        let db = worker.sender().expect("db sender");
         let (character_id, conversation_ids) = seed(
             &db,
             "Mira",
@@ -585,7 +585,7 @@ mod tests {
     #[tokio::test]
     async fn forgetting_a_character_clears_its_memory_note_and_restoring_keeps_the_cutoff_off() {
         let (worker, dir) = test_db();
-        let db = worker.sender();
+        let db = worker.sender().expect("db sender");
         let (character_id, _) = seed(&db, "Mira", &[("Chat", true)]).await;
         write_app_setting(&db, &character_memory_key(&character_id), "Stale note")
             .await
@@ -639,7 +639,7 @@ mod tests {
     #[tokio::test]
     async fn character_provider_resolves_from_the_newest_pinned_conversation() {
         let (worker, dir) = test_db();
-        let db = worker.sender();
+        let db = worker.sender().expect("db sender");
         let (character_id, _) = seed(&db, "Mira", &[("Chat", true)]).await;
         assert!(
             resolve_character_provider(&db, &character_id)
