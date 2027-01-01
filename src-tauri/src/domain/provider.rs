@@ -153,6 +153,10 @@ pub struct ProviderModelEntry {
     /// Reasoning capability + default for this model. Absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ModelThinking>,
+    /// Image-input capability. `None` when unknown (a catalog may fill it);
+    /// `Some(_)` is a claim that is never overwritten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
 }
 
 fn default_enabled() -> bool {
@@ -221,6 +225,7 @@ impl ProviderConfig {
                 context_window_size: None,
                 enabled: true,
                 thinking: None,
+                vision: None,
             }],
             context_window_size: None,
             provider_type,
@@ -319,6 +324,7 @@ mod tests {
         assert_eq!(config.models[0].name, "gpt-4o-mini");
         assert!(config.models[0].enabled);
         assert!(config.models[0].thinking.is_none());
+        assert!(config.models[0].vision.is_none());
         assert!(config.default_params.is_none());
     }
 
@@ -327,8 +333,10 @@ mod tests {
         let legacy: ProviderModelEntry = serde_json::from_str(r#"{"name":"m","enabled":true}"#)
             .expect("legacy model entries must still deserialize");
         assert!(legacy.thinking.is_none());
+        assert!(legacy.vision.is_none());
         let json = serde_json::to_value(&legacy).expect("serialize failed");
         assert!(json.get("thinking").is_none());
+        assert!(json.get("vision").is_none());
     }
 
     #[test]
@@ -341,5 +349,16 @@ mod tests {
         assert_eq!(config.provider_type, deserialized.provider_type);
         assert_eq!(config.enabled, deserialized.enabled);
         assert_eq!(config.models.len(), deserialized.models.len());
+        assert!(deserialized.models[0].vision.is_none());
+
+        let mut claimed = config;
+        claimed.models[0].vision = Some(false);
+        let json = serde_json::to_string(&claimed).expect("serialize failed");
+        assert!(
+            json.contains(r#""vision":false"#),
+            "an explicit claim is kept on the wire"
+        );
+        let deserialized: ProviderConfig = serde_json::from_str(&json).expect("deserialize failed");
+        assert_eq!(deserialized.models[0].vision, Some(false));
     }
 }

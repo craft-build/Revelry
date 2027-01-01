@@ -1,5 +1,5 @@
 use crate::domain::character::CharacterCardV2;
-use crate::domain::conversation::{Conversation, Message, MessageBranch, MessageRole};
+use crate::domain::conversation::{Attachment, Conversation, Message, MessageBranch, MessageRole};
 use crate::domain::generation::GenerationPreset;
 use crate::domain::lorebook::{
     Lorebook, LorebookActivation, LorebookActivationMode, LorebookEntry, LorebookPosition,
@@ -163,6 +163,14 @@ pub fn row_to_message(row: &Row) -> rusqlite::Result<Message> {
         }
     };
 
+    // NULL (pre-attachment rows) and malformed JSON both read as no attachments.
+    let attachments: Vec<Attachment> = row
+        .get::<_, Option<String>>("attachments")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
     Ok(Message {
         id: row.get("id")?,
         conversation_id: row.get("conversation_id")?,
@@ -171,6 +179,7 @@ pub fn row_to_message(row: &Row) -> rusqlite::Result<Message> {
         sort_order: row.get("sort_order")?,
         timestamp,
         branch_id: row.get("branch_id")?,
+        attachments,
     })
 }
 

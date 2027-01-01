@@ -10,6 +10,7 @@ import type {
   CharacterCard,
   Conversation,
   Message,
+  MessageAttachment,
   MessageBranch,
   SearchResult,
   UserPersona,
@@ -245,6 +246,20 @@ export async function deleteAvatar(path: string): Promise<void> {
   return invoke<void>("delete_avatar", { path });
 }
 
+// ── Message attachments ──────────────────────────────────────────────────────
+
+/** Copies a user-chosen image into the app data dir and returns its metadata. */
+export async function uploadAttachment(
+  sourcePath: string,
+): Promise<MessageAttachment> {
+  return invoke<MessageAttachment>("upload_attachment", { sourcePath });
+}
+
+/** Removes an attachment file. Only paths inside the attachments dir are accepted. */
+export async function deleteAttachment(path: string): Promise<void> {
+  return invoke<void>("delete_attachment", { path });
+}
+
 // ── Keyword testing ───────────────────────────────────────────────────────────
 
 export async function testLorebookKeywords(
@@ -327,6 +342,7 @@ export async function startChat(
   onEvent: Channel<StreamChunk>,
   branchId?: string | null,
   steering?: string,
+  attachments?: MessageAttachment[],
 ): Promise<void> {
   return invoke<void>("start_chat", {
     conversationId,
@@ -337,6 +353,7 @@ export async function startChat(
     branchId: branchId ?? null,
     channel: onEvent,
     steering: steering ?? null,
+    attachments: attachments && attachments.length > 0 ? attachments : null,
   });
 }
 

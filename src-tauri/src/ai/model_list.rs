@@ -22,23 +22,31 @@ impl AiService {
         Ok(Self::model_list_to_entries(models))
     }
 
-    /// Fills in reasoning capability for saved entries that predate the
-    /// catalog, without touching anything the user or a listing already set.
+    /// Fills in reasoning and vision capability for saved entries that predate
+    /// the catalog, without touching anything the user or a listing already set.
     /// Non-blocking: skips enrichment when the catalog hasn't loaded yet.
-    pub fn enrich_thinking(providers: &mut [ProviderConfig]) {
+    pub fn enrich_capabilities(providers: &mut [ProviderConfig]) {
         let Some(catalog) = catalog::loaded() else {
             return;
         };
-        Self::enrich_thinking_from(providers, &catalog);
+        Self::enrich_capabilities_from(providers, &catalog);
     }
 
     /// Catalog-backed enrichment with an explicit catalog: only entries with
     /// no claim at all are touched, and only when the catalog reports something.
-    pub fn enrich_thinking_from(providers: &mut [ProviderConfig], catalog: &Catalog) {
+    pub fn enrich_capabilities_from(providers: &mut [ProviderConfig], catalog: &Catalog) {
         for provider in providers.iter_mut() {
             for entry in provider.models.iter_mut() {
                 if entry.thinking.is_none() {
                     entry.thinking = catalog::model_thinking(
+                        catalog,
+                        &provider.provider_type,
+                        provider.base_url.as_deref(),
+                        &entry.name,
+                    );
+                }
+                if entry.vision.is_none() {
+                    entry.vision = catalog::model_vision(
                         catalog,
                         &provider.provider_type,
                         provider.base_url.as_deref(),
@@ -72,6 +80,29 @@ impl AiService {
         )
     }
 
+    /// Whether one saved model accepts image inputs: the entry's own claim
+    /// first, then models.dev for models saved before it was consulted.
+    /// Unknown reads as `false` so the composer gates attaching rather than
+    /// letting the provider reject the request.
+    pub async fn model_vision(provider: &ProviderConfig, model_name: &str) -> bool {
+        if let Some(vision) = provider
+            .models
+            .iter()
+            .find(|m| m.name == model_name)
+            .and_then(|m| m.vision)
+        {
+            return vision;
+        }
+        let catalog = catalog::shared().await;
+        catalog::model_vision(
+            catalog.as_ref(),
+            &provider.provider_type,
+            provider.base_url.as_deref(),
+            model_name,
+        )
+        .unwrap_or(false)
+    }
+
     fn model_list_to_entries(models: Vec<ModelInfo>) -> Vec<ProviderModelEntry> {
         let mut entries: Vec<_> = models
             .into_iter()
@@ -81,7 +112,10 @@ impl AiService {
                     name,
                     context_window_size: model.config.context_window.map(i64::from),
                     enabled: true,
+                    // Listings already merge the models.dev slice, so a plain
+                    // `false` here is a claim worth keeping over a stale cache.
                     thinking: reported_thinking(&model.features.thinking),
+                    vision: Some(model.features.vision),
                 })
             })
             .collect();
@@ -125,6 +159,10 @@ mod tests {
             .iter()
             .all(|e| e.enabled && e.context_window_size == Some(200000)));
         assert!(entries.iter().all(|e| e.thinking.is_none()));
+        assert!(
+            entries.iter().all(|e| e.vision == Some(false)),
+            "a listing without the vision flag is an explicit no"
+        );
     }
 
     #[test]
@@ -157,13 +195,24 @@ mod tests {
             vec![ThinkingLevel::Low, ThinkingLevel::High]
         );
         assert_eq!(thinking.default, ThinkingLevel::Off);
+
+        let vision = ModelInfo {
+            ids: vec!["m".into()],
+            features: animist::provider::Features {
+                vision: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let entries = AiService::model_list_to_entries(vec![vision]);
+        assert_eq!(entries[0].vision, Some(true), "reported vision is kept");
     }
 
     #[test]
     fn enrichment_fills_only_unclaimed_entries_from_the_right_catalog_slice() {
         let catalog = animist::catalog::Catalog::from_slice(
             br#"{"openai":{"id":"openai","name":"OpenAI","models":{
-                "gpt-x":{"name":"X","reasoning":true,"reasoning_options":[{"type":"effort","values":["high"]}]},
+                "gpt-x":{"name":"X","reasoning":true,"reasoning_options":[{"type":"effort","values":["high"]}],"modalities":{"input":["text","image"]}},
                 "gpt-plain":{"name":"P"}}},
                 "ollama":{"id":"ollama","name":"Ollama","models":{
                 "gpt-x":{"name":"X","reasoning":true,"reasoning_options":[{"type":"effort","values":["low"]}]}}}}"#,
@@ -175,6 +224,7 @@ mod tests {
             context_window_size: None,
             enabled: true,
             thinking,
+            vision: None,
         };
         let mut openai = ProviderConfig::new("OpenAI".into(), ProviderType::OpenAI);
         openai.models = vec![
@@ -185,8 +235,10 @@ mod tests {
         let mut ollama = ProviderConfig::new("Local".into(), ProviderType::Ollama);
         ollama.models = vec![entry("gpt-x", None)];
         let mut providers = vec![openai, ollama];
+        // A user's "no vision" claim must survive enrichment.
+        providers[0].models[0].vision = Some(false);
 
-        AiService::enrich_thinking_from(&mut providers, &catalog);
+        AiService::enrich_capabilities_from(&mut providers, &catalog);
 
         let openai = &providers[0];
         assert_eq!(
@@ -203,5 +255,21 @@ mod tests {
         assert!(openai.models[2].thinking.is_none());
         // Ollama has no models.dev provider key, so the catalog never fills it.
         assert!(providers[1].models[0].thinking.is_none());
+
+        assert_eq!(
+            openai.models[0].vision,
+            Some(false),
+            "a user claim is never overwritten"
+        );
+        assert_eq!(
+            openai.models[1].vision,
+            Some(false),
+            "a known model without an image modality reads as no vision"
+        );
+        assert!(
+            openai.models[2].vision.is_none(),
+            "unknown model stays unknown"
+        );
+        assert!(providers[1].models[0].vision.is_none());
     }
 }

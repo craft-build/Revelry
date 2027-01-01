@@ -5,6 +5,7 @@
 	import { cn, formatRelativeTime } from '$lib/utils';
 	import { app } from '$lib/stores/app.svelte';
 	import { MarkdownRenderer } from '$lib/components/chat';
+	import AttachmentThumbnail from '$lib/components/chat/AttachmentThumbnail.svelte';
 	import { fade } from 'svelte/transition';
 	import BranchBadge from './BranchBadge.svelte';
 	import BranchPopover from './BranchPopover.svelte';
@@ -86,6 +87,13 @@
 				return {
 					heading: 'No provider configured',
 					body: 'Select a provider and model from the header.',
+					showRetry: false,
+					showSwitchProvider: true,
+				};
+			case 'vision_unsupported':
+				return {
+					heading: 'Model doesn\'t accept images',
+					body: 'Switch to a model with Vision enabled or remove the image.',
 					showRetry: false,
 					showSwitchProvider: true,
 				};
@@ -293,7 +301,20 @@
 				)}
 				style={bubbleStyle}
 			>
-				{#if message.is_streaming}
+					<!-- Attached images sit above the text; click to enlarge. -->
+					{#if message.attachments && message.attachments.length > 0}
+					<div class={cn('flex flex-wrap gap-2', message.content && 'mb-2.5')}>
+						{#each message.attachments as attachment (attachment.id)}
+							<AttachmentThumbnail
+								path={attachment.path}
+								filename={attachment.filename}
+								class="shadow-(--shadow-sm)"
+							/>
+						{/each}
+					</div>
+					{/if}
+
+					{#if message.is_streaming}
 					{#if !message.content}
 						<div class="flex items-center gap-2" aria-label="Thinking">
 							<div class="thinking-dots">
@@ -306,7 +327,7 @@
 					{:else}
 						<p class="whitespace-pre-wrap break-words">{message.content}</p>
 					{/if}
-				{:else}
+				{:else if message.content}
 					<MarkdownRenderer content={message.content} />
 				{/if}
 

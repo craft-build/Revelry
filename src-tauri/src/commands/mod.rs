@@ -1,4 +1,5 @@
 pub mod app_settings;
+pub mod attachments;
 pub mod avatars;
 pub mod card_io;
 pub mod characters;

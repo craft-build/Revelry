@@ -615,10 +615,10 @@ fn truncate_history_oldest_first(
     let mut tokens_used = 0usize;
 
     for msg in messages.iter().rev() {
-        if msg.content.is_empty() {
+        if msg.content.is_empty() && msg.attachments.is_empty() {
             continue; // Skip empty messages
         }
-        let msg_tokens = 4 + token_service.count_tokens(&msg.content); // ~4 role overhead
+        let msg_tokens = token_service.count_message_tokens(msg);
         if tokens_used + msg_tokens > budget {
             break; // Budget exceeded — stop including messages
         }
@@ -646,9 +646,17 @@ fn truncate_history_oldest_first(
     }
 }
 
+/// Whether a stored message contributes anything to the prompt.
+/// Images are user-only: an assistant or system message with attachments but no
+/// text has nothing to send.
+fn has_prompt_content(msg: &Message) -> bool {
+    !msg.content.is_empty() || (msg.role == MessageRole::User && !msg.attachments.is_empty())
+}
+
 /// Converts domain messages to provider-neutral prompt messages.
 /// System messages (including steering) have template variables resolved so that
 /// `{{user}}` and `{{char}}` become actual names that the LLM can understand.
+/// User messages carry their attachments as [`PromptImage::File`] references.
 fn build_chat_history(
     messages: &[Message],
     persona: Option<&Persona>,
@@ -656,7 +664,7 @@ fn build_chat_history(
 ) -> Vec<crate::ai::PromptMessage> {
     messages
         .iter()
-        .filter(|m| !m.content.is_empty()) // Skip empty messages
+        .filter(|m| has_prompt_content(m))
         .map(|msg| {
             let content = if matches!(msg.role, MessageRole::System) {
                 if let Some(ch) = character {
@@ -668,9 +676,19 @@ fn build_chat_history(
                 msg.content.clone()
             };
             match msg.role {
-                MessageRole::User => crate::ai::PromptMessage::user(&content),
-                MessageRole::Assistant => crate::ai::PromptMessage::assistant(&content),
-                MessageRole::System => crate::ai::PromptMessage::system(&content),
+                MessageRole::User => {
+                    let images = msg
+                        .attachments
+                        .iter()
+                        .map(|a| crate::ai::PromptImage::File {
+                            path: std::path::PathBuf::from(&a.path),
+                            media_type: a.media_type.clone(),
+                        })
+                        .collect();
+                    crate::ai::PromptMessage::user_with_images(content, images)
+                }
+                MessageRole::Assistant => crate::ai::PromptMessage::assistant(content),
+                MessageRole::System => crate::ai::PromptMessage::system(content),
             }
         })
         .collect()
@@ -703,6 +721,7 @@ mod tests {
             sort_order: 0,
             timestamp: Timestamp::now(),
             branch_id: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -716,6 +735,89 @@ mod tests {
         let history = build_chat_history(&messages, None, None);
 
         assert_eq!(history.len(), 1);
+    }
+
+    fn image_message(role: MessageRole, content: &str) -> DomainMessage {
+        let mut msg = make_test_message(role, content);
+        msg.attachments
+            .push(crate::domain::conversation::Attachment {
+                id: "img".into(),
+                path: "/data/attachments/img.png".into(),
+                media_type: "image/png".into(),
+                filename: Some("img.png".into()),
+            });
+        msg
+    }
+
+    #[test]
+    fn image_only_user_message_is_kept_and_carries_its_file() {
+        let history = build_chat_history(&[image_message(MessageRole::User, "")], None, None);
+        assert_eq!(
+            history.len(),
+            1,
+            "an image-only user turn has prompt content"
+        );
+        match &history[0] {
+            crate::ai::PromptMessage::User { content, images } => {
+                assert!(content.is_empty());
+                assert_eq!(images.len(), 1);
+                match &images[0] {
+                    crate::ai::PromptImage::File { path, media_type } => {
+                        assert_eq!(path.to_str(), Some("/data/attachments/img.png"));
+                        assert_eq!(media_type, "image/png");
+                    }
+                    crate::ai::PromptImage::Bytes { .. } => panic!("assembly must not read bytes"),
+                }
+            }
+            _ => panic!("user turn became a non-user message"),
+        }
+    }
+
+    #[test]
+    fn text_message_keeps_images_after_the_text() {
+        let history = build_chat_history(
+            &[image_message(MessageRole::User, "what is this?")],
+            None,
+            None,
+        );
+        match &history[0] {
+            crate::ai::PromptMessage::User { content, images } => {
+                assert_eq!(content, "what is this?");
+                assert_eq!(images.len(), 1);
+            }
+            _ => panic!("expected a user message"),
+        }
+    }
+
+    #[test]
+    fn non_user_image_only_messages_are_skipped() {
+        let messages = vec![
+            image_message(MessageRole::Assistant, ""),
+            image_message(MessageRole::System, ""),
+            make_test_message(MessageRole::User, ""),
+        ];
+        assert!(build_chat_history(&messages, None, None).is_empty());
+    }
+
+    #[test]
+    fn truncation_counts_images_and_keeps_image_only_turns() {
+        let service = token_service();
+        let mut older = make_test_message(MessageRole::User, "earlier");
+        older.sort_order = 0;
+        let mut latest = image_message(MessageRole::User, "");
+        latest.sort_order = 1;
+        let result = truncate_history_oldest_first(&[older, latest], usize::MAX, &service);
+        assert_eq!(
+            result.messages.len(),
+            2,
+            "an image-only turn is not skipped"
+        );
+        assert_eq!(
+            result.tokens_used,
+            4 + service.count_tokens("earlier")
+                + 4
+                + crate::service::token_count::IMAGE_TOKEN_ESTIMATE
+        );
     }
 
     #[test]

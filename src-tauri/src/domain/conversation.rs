@@ -96,6 +96,20 @@ impl FromStr for MessageRole {
     }
 }
 
+/// An image file attached to a user message.
+/// Files live under `{data_dir}/attachments/`; the frontend displays them via
+/// the asset protocol and the backend reads the bytes at prompt time.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Attachment {
+    pub id: String,
+    /// Absolute path to the stored file.
+    pub path: String,
+    /// IANA media type (`image/png`, `image/jpeg`, …).
+    pub media_type: String,
+    /// Original file name, when the picker supplied one.
+    pub filename: Option<String>,
+}
+
 /// A single message within a conversation.
 /// Phase 8 — includes branch_id for conversation forking.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -108,6 +122,8 @@ pub struct Message {
     pub timestamp: Timestamp,
     /// Branch this message belongs to. None = Main/root path.
     pub branch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Message {
@@ -122,6 +138,7 @@ impl Message {
             sort_order: 0,
             timestamp: now,
             branch_id: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -141,6 +158,7 @@ impl Message {
             sort_order,
             timestamp: now,
             branch_id: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -254,6 +272,7 @@ mod tests {
 
         // branch_id should be None by default
         assert!(msg.branch_id.is_none());
+        assert!(msg.attachments.is_empty());
     }
 
     #[test]
@@ -335,8 +354,32 @@ mod tests {
             "Hello, world!".to_string(),
         );
         let json = serde_json::to_string(&msg).expect("serialize failed");
+        assert!(
+            !json.contains("attachments"),
+            "no attachments → key omitted"
+        );
         let deserialized: Message = serde_json::from_str(&json).expect("deserialize failed");
         assert_eq!(msg, deserialized);
+
+        let mut with_image = Message::new("conv-1".to_string(), MessageRole::User, String::new());
+        with_image.attachments.push(Attachment {
+            id: "att-1".to_string(),
+            path: "/data/attachments/x.png".to_string(),
+            media_type: "image/png".to_string(),
+            filename: Some("x.png".to_string()),
+        });
+        let json = serde_json::to_string(&with_image).expect("serialize failed");
+        assert!(
+            json.contains("\"attachments\""),
+            "an attachment is kept on the wire"
+        );
+        let deserialized: Message = serde_json::from_str(&json).expect("deserialize failed");
+        assert_eq!(with_image, deserialized);
+
+        let legacy = r#"{"id":"m","conversation_id":"c","role":"user","content":"hi","sort_order":0,"timestamp":"2024-01-01T00:00:00Z","branch_id":null}"#;
+        let legacy: Message =
+            serde_json::from_str(legacy).expect("pre-attachment rows still parse");
+        assert!(legacy.attachments.is_empty());
     }
 
     #[test]

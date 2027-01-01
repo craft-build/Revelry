@@ -93,6 +93,18 @@ pub fn model_thinking(
     reported_thinking(&entry.info.features.thinking)
 }
 
+/// Whether models.dev says a model accepts image inputs, or `None` when the
+/// catalog has no entry for it.
+pub fn model_vision(
+    catalog: &Catalog,
+    kind: &ProviderType,
+    base_url: Option<&str>,
+    model_id: &str,
+) -> Option<bool> {
+    let key = provider_key(kind, base_url)?;
+    catalog.model(key, model_id).map(|m| m.info.features.vision)
+}
+
 /// Keeps a listing's reasoning capability only when it says something.
 /// `minimal` and Animist's `adaptive` effort have no domain counterpart.
 pub(crate) fn reported_thinking(thinking: &animist::provider::Thinking) -> Option<ModelThinking> {

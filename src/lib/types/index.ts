@@ -130,6 +130,15 @@ export interface UserPersona {
 
 export type MessageRole = "user" | "assistant" | "system";
 
+/** An image file attached to a user message. Mirrors Rust `Attachment`. */
+export interface MessageAttachment {
+  id: string;
+  /** Absolute path on disk; render through `resolveFileUrl()`. */
+  path: string;
+  media_type: string;
+  filename?: string | null;
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -139,6 +148,8 @@ export interface Message {
   timestamp: string;
   /** Branch this message belongs to. null = Main/root path. */
   branch_id?: string | null;
+  /** Image files attached to a user message (served via the asset protocol). */
+  attachments?: MessageAttachment[];
   /** UI-only: true while the model is streaming reasoning tokens before the reply starts. */
   is_thinking?: boolean;
   /** UI-only: true while tokens are still streaming in */
@@ -329,6 +340,8 @@ export interface ProviderModelEntry {
   enabled: boolean;
   /** Reasoning capability + default. Absent when unknown. */
   thinking?: ModelThinking;
+  /** Accepts image inputs. Absent when unknown. */
+  vision?: boolean;
 }
 
 export interface Provider {

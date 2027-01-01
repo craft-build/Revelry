@@ -406,6 +406,18 @@ pub fn get_migrations() -> Migrations<'static> {
             ALTER TABLE conversations DROP COLUMN thinking_level;
             "
         ),
+
+        // Vision: image attachments on messages (JSON array of Attachment)
+        M::up(
+            "
+            ALTER TABLE messages ADD COLUMN attachments TEXT;
+            "
+        )
+        .down(
+            "
+            ALTER TABLE messages DROP COLUMN attachments;
+            "
+        ),
     ])
 }
 
@@ -686,6 +698,21 @@ mod tests {
         assert!(
             columns.contains(&"generation_preset_id".to_string()),
             "conversations should have 'generation_preset_id' column"
+        );
+    }
+
+    #[test]
+    fn test_messages_has_attachments() {
+        let conn = setup_test_db();
+        let columns: Vec<String> = conn
+            .prepare("SELECT * FROM messages")
+            .expect("Failed to prepare")
+            .column_names()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(
+            columns.contains(&"attachments".to_string()),
+            "messages should have 'attachments' column (vision)"
         );
     }
 

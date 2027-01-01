@@ -115,16 +115,21 @@ export function avatarTone(name: string): AvatarTone {
 }
 
 /**
- * Convert an absolute avatar_path (from the Rust backend) into a displayable URL
- * using Tauri's `convertFileSrc()` which produces `asset://` or `http://asset.localhost/` URLs.
- * Returns `undefined` if the path is empty or conversion fails, so the Avatar
- * component falls back to initials.
+ * Convert an absolute file path (from the Rust backend — an avatar or an
+ * attachment) into a displayable URL using Tauri's `convertFileSrc()`, which
+ * produces `asset://` or `http://asset.localhost/` URLs. Returns `undefined`
+ * if the path is empty or conversion fails, so callers can fall back.
  */
-export function resolveAvatarUrl(avatarPath?: string): string | undefined {
-  if (!avatarPath) return undefined;
+export function resolveFileUrl(path?: string | null): string | undefined {
+  if (!path) return undefined;
   try {
-    return convertFileSrc(avatarPath);
+    return convertFileSrc(path);
   } catch {
     return undefined;
   }
+}
+
+/** Avatar flavour of `resolveFileUrl()`: `undefined` lets Avatar show initials. */
+export function resolveAvatarUrl(avatarPath?: string): string | undefined {
+  return resolveFileUrl(avatarPath);
 }

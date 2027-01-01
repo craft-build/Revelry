@@ -39,7 +39,7 @@ pub async fn get_providers(
     }
     // Saved entries may predate the models.dev catalog; fill in reasoning
     // capability from it when already loaded (never blocks hydration).
-    AiService::enrich_thinking(&mut providers);
+    AiService::enrich_capabilities(&mut providers);
 
     // Batch-check has_api_key for each provider via spawn_blocking
     let mut result = Vec::with_capacity(providers.len());

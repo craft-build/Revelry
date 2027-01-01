@@ -277,6 +277,10 @@
 		});
 	}
 
+	function updateModelVision(index: number, value: boolean) {
+		form_models = form_models.map((m, i) => (i === index ? { ...m, vision: value } : m));
+	}
+
 	// ── Detect models ────────────────────────────────────────────────────
 	async function handleDetectModels() {
 		if (is_detecting || !form_provider_type) return;
@@ -319,8 +323,9 @@
 			name: m.name,
 			context_window_size: m.context_window_size ?? null,
 			enabled: i === 0 ? true : m.enabled,
-			// Keep reasoning capability the listing reported (Anthropic, oMLX).
-			...(m.thinking ? { thinking: m.thinking } : {})
+			// Keep reasoning + vision capability the listing reported (Anthropic, oMLX).
+			...(m.thinking ? { thinking: m.thinking } : {}),
+			...(m.vision != null ? { vision: m.vision } : {})
 		}));
 		detect_error = '';
 	}
@@ -624,6 +629,7 @@
 							contextWindowSize={model.context_window_size}
 							enabled={model.enabled}
 							thinking={model.thinking ?? null}
+							vision={model.vision ?? null}
 							removable={form_models.length > 1}
 							disabled={is_saving}
 							onremove={() => removeModel(i)}
@@ -631,6 +637,7 @@
 							onupdatecontextwindow={(v) => updateModelContextWindow(i, v)}
 							onupdateenabled={(v) => updateModelEnabled(i, v)}
 							onupdatethinking={(v) => updateModelThinking(i, v)}
+							onupdatevision={(v) => updateModelVision(i, v)}
 						/>
 						{#if model_errors[i]}
 							<p class="mt-0.5 text-xs text-(--color-destructive)">{model_errors[i]}</p>

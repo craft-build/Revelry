@@ -2,6 +2,7 @@ import type {
   CharacterCard,
   Conversation,
   Message,
+  MessageAttachment,
   MessageBranch,
   SearchResult,
   UserPersona,
@@ -83,6 +84,7 @@ import {
   deleteRegexScript as apiDeleteRegexScript,
   applySingleRegex as apiApplySingleRegex,
   startChat as apiStartChat,
+  deleteAttachment as apiDeleteAttachment,
   stopGeneration as apiStopGeneration,
   regenerate as apiRegenerate,
   editAndResend as apiEditAndResend,
@@ -299,6 +301,11 @@ class AppState {
   /** Reasoning capability of the active model, when reported or set manually. */
   get active_thinking_capability(): ModelThinking | undefined {
     return this.active_model_entry?.thinking;
+  }
+
+  /** Whether the active model accepts image inputs; unknown reads as no. */
+  get active_vision_capability(): boolean {
+    return this.active_model_entry?.vision ?? false;
   }
 
   /** Reasoning level requested for the active conversation:
@@ -1733,7 +1740,10 @@ class AppState {
 
   /** Create a streaming Channel handler that processes token/complete/error chunks.
    *  Shared by startChat, regenerate, and editResend to eliminate duplication. */
-  private createStreamHandler(aiId: string): Channel<StreamChunk> {
+  private createStreamHandler(
+    aiId: string,
+    rollback?: { userId: string; attachments: MessageAttachment[] },
+  ): Channel<StreamChunk> {
     const onEvent = new Channel<StreamChunk>();
     let accumulated = "";
 
@@ -1815,6 +1825,24 @@ class AppState {
               : m,
           );
           this.is_generating = false;
+          // These refusals are emitted before the backend saves anything, so
+          // the optimistic user message was never written. Drop it (and its
+          // copied files) rather than leave a ghost the next reload erases.
+          // Streaming-phase errors arrive after the save and keep the turn.
+          const refusedBeforeSave =
+            chunk.data.errorType === "vision_unsupported" ||
+            chunk.data.errorType === "no_provider_configured" ||
+            chunk.data.errorType === "no_api_key";
+          if (refusedBeforeSave && rollback) {
+            this.messages = this.messages.filter(
+              (m) => m.id !== rollback.userId,
+            );
+            for (const attachment of rollback.attachments) {
+              apiDeleteAttachment(attachment.path).catch((error) =>
+                console.warn("deleteAttachment failed:", error),
+              );
+            }
+          }
           break;
       }
     };
@@ -1842,7 +1870,10 @@ class AppState {
   }
 
   /** Send a user message and stream an AI response via Tauri Channel. */
-  async startChat(content: string): Promise<void> {
+  async startChat(
+    content: string,
+    attachments: MessageAttachment[] = [],
+  ): Promise<void> {
     if (!this.active_conversation_id) return;
     const conv = this.active_conversation;
     if (!conv) return;
@@ -1874,7 +1905,8 @@ class AppState {
     // Parse steering instructions from the input
     const parsed = parseSteering(content);
     const hasSteering = parsed.steering.length > 0;
-    const hasContent = parsed.content.length > 0;
+    // An image-only turn is a real user message even with no text.
+    const hasContent = parsed.content.length > 0 || attachments.length > 0;
 
     let userMsgId: string;
     let userSortOrder: number;
@@ -1907,6 +1939,7 @@ class AppState {
         timestamp: now,
         branch_id: this.active_branch_id,
         ...(hasSteering ? { steering: parsed.steering } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
       };
       this.appendMessage(userMsg);
     }
@@ -1929,7 +1962,10 @@ class AppState {
     this.appendMessage(aiMsg);
     this.is_generating = true;
 
-    const onEvent = this.createStreamHandler(aiId);
+    const onEvent = this.createStreamHandler(
+      aiId,
+      attachments.length > 0 ? { userId: userMsgId, attachments } : undefined,
+    );
 
     try {
       await apiStartChat(
@@ -1941,6 +1977,7 @@ class AppState {
         onEvent,
         this.active_branch_id,
         hasSteering ? parsed.steering : undefined,
+        attachments,
       );
     } catch (err) {
       console.error("startChat invoke failed:", err);

@@ -1,7 +1,7 @@
 use crate::db::characters::{load_character, sanitize_fts_query};
 use crate::db::models::{row_to_conversation, row_to_message, row_to_message_branch};
 use crate::domain::conversation::{
-    Conversation, Message, MessageBranch, MessageRole, SearchResult,
+    Attachment, Conversation, Message, MessageBranch, MessageRole, SearchResult,
 };
 use crate::domain::thinking::ThinkingLevel;
 use anyhow::Result;
@@ -73,10 +73,30 @@ pub fn load_conversations(conn: &Connection) -> Result<Vec<Conversation>> {
 }
 
 /// Deletes a conversation and all its messages (cascades via foreign key).
-pub fn delete_conversation(conn: &Connection, id: &str) -> Result<()> {
+/// Returns the paths of every attachment file the messages referenced so the
+/// caller can remove them from disk.
+pub fn delete_conversation(conn: &Connection, id: &str) -> Result<Vec<String>> {
+    let paths = conn
+        .prepare_cached(
+            "SELECT attachments FROM messages
+             WHERE conversation_id = ?1 AND attachments IS NOT NULL",
+        )?
+        .query_map(params![id], attachment_paths_from_row)?
+        .collect::<rusqlite::Result<Vec<Vec<String>>>>()?
+        .into_iter()
+        .flatten()
+        .collect();
     conn.prepare_cached("DELETE FROM conversations WHERE id = ?1")?
         .execute(params![id])?;
-    Ok(())
+    Ok(paths)
+}
+
+/// Reads the attachment paths stored in one `messages.attachments` cell.
+fn attachment_paths_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Vec<String>> {
+    let raw: String = row.get(0)?;
+    Ok(serde_json::from_str::<Vec<Attachment>>(&raw)
+        .map(|list| list.into_iter().map(|a| a.path).collect())
+        .unwrap_or_default())
 }
 
 /// Loads messages for a conversation, ordered by sort_order ascending.
@@ -108,7 +128,7 @@ pub fn load_messages(
             // plus all messages in the requested branch.
             match fork_sort_order {
                 Some(fork_order) => {
-                    let sql = "SELECT id, conversation_id, role, content, sort_order, timestamp, branch_id
+                    let sql = "SELECT id, conversation_id, role, content, sort_order, timestamp, branch_id, attachments
                                FROM messages WHERE conversation_id = ?1
                                AND ((branch_id IS NULL AND sort_order <= ?3) OR branch_id = ?2)
                                ORDER BY sort_order ASC";
@@ -123,7 +143,7 @@ pub fn load_messages(
                 None => {
                     // Fallback: if branch exists but parent message was deleted,
                     // return all main-branch + branch messages (same as before)
-                    let sql = "SELECT id, conversation_id, role, content, sort_order, timestamp, branch_id
+                    let sql = "SELECT id, conversation_id, role, content, sort_order, timestamp, branch_id, attachments
                                FROM messages WHERE conversation_id = ?1
                                AND (branch_id IS NULL OR branch_id = ?2)
                                ORDER BY sort_order ASC";
@@ -137,7 +157,7 @@ pub fn load_messages(
         }
         None => {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, conversation_id, role, content, sort_order, timestamp, branch_id
+                "SELECT id, conversation_id, role, content, sort_order, timestamp, branch_id, attachments
                  FROM messages WHERE conversation_id = ?1 AND branch_id IS NULL ORDER BY sort_order ASC",
             )?;
             for msg in stmt.query_map(params![conversation_id], row_to_message)? {
@@ -152,9 +172,14 @@ pub fn load_messages(
 /// Also updates the conversation's updated_at timestamp and last_message_preview.
 /// Phase 8: includes branch_id column.
 pub fn save_message(conn: &Connection, msg: &Message) -> Result<()> {
+    let attachments = if msg.attachments.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&msg.attachments)?)
+    };
     conn.prepare_cached(
-        "INSERT INTO messages (id, conversation_id, role, content, sort_order, timestamp, branch_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO messages (id, conversation_id, role, content, sort_order, timestamp, branch_id, attachments)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
     .execute(params![
         &msg.id,
@@ -164,6 +189,7 @@ pub fn save_message(conn: &Connection, msg: &Message) -> Result<()> {
         msg.sort_order,
         msg.timestamp.to_string(),
         &msg.branch_id,
+        attachments,
     ])?;
 
     // Update conversation's updated_at and last_message_preview
@@ -179,10 +205,19 @@ pub fn save_message(conn: &Connection, msg: &Message) -> Result<()> {
 
 /// Deletes a single message by ID.
 /// Used by regenerate to delete the last AI message before re-streaming.
-pub fn delete_message(conn: &Connection, id: &str) -> Result<()> {
+/// Returns the paths of attachment files the message referenced.
+pub fn delete_message(conn: &Connection, id: &str) -> Result<Vec<String>> {
+    let paths = conn
+        .prepare_cached("SELECT attachments FROM messages WHERE id = ?1")?
+        .query_row(params![id], |row| row.get::<_, Option<String>>(0))
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Attachment>>(&raw).ok())
+        .map(|list| list.into_iter().map(|a| a.path).collect())
+        .unwrap_or_default();
     conn.prepare_cached("DELETE FROM messages WHERE id = ?1")?
         .execute(params![id])?;
-    Ok(())
+    Ok(paths)
 }
 
 /// Updates a message's content (used by edit/resend and incremental persistence
@@ -753,6 +788,94 @@ mod tests {
         assert_eq!(messages[1].role, MessageRole::User);
         assert_eq!(messages[2].sort_order, 2);
         assert_eq!(messages[2].role, MessageRole::Assistant);
+    }
+
+    #[test]
+    fn test_attachments_round_trip_and_are_reported_on_delete() {
+        let conn = setup_test_db();
+        let character = make_test_character("Aria");
+        insert_character(&conn, &character).expect("Insert character should succeed");
+        let conversation =
+            start_conversation(&conn, &character.id).expect("Start conversation should succeed");
+        let next = load_messages(&conn, &conversation.id, None)
+            .expect("Load should succeed")
+            .len() as i32;
+
+        let image = |id: &str, ext: &str, media: &str| Attachment {
+            id: id.to_string(),
+            path: format!("/data/attachments/{id}.{ext}"),
+            media_type: media.to_string(),
+            filename: Some(format!("shot.{ext}")),
+        };
+        let mut with_images = Message::with_order(
+            conversation.id.clone(),
+            MessageRole::User,
+            String::new(),
+            next,
+        );
+        with_images.attachments = vec![
+            image("a", "png", "image/png"),
+            image("b", "jpg", "image/jpeg"),
+        ];
+        save_message(&conn, &with_images).expect("Save should succeed");
+
+        let mut text_only = Message::with_order(
+            conversation.id.clone(),
+            MessageRole::User,
+            "no images here".to_string(),
+            next + 1,
+        );
+        text_only.attachments = Vec::new();
+        save_message(&conn, &text_only).expect("Save should succeed");
+
+        let messages = load_messages(&conn, &conversation.id, None).expect("Load should succeed");
+        let image_msg = messages
+            .iter()
+            .find(|m| m.id == with_images.id)
+            .expect("image message kept");
+        assert_eq!(image_msg.attachments, with_images.attachments);
+        assert_eq!(image_msg.attachments.len(), 2);
+        let plain = messages
+            .iter()
+            .find(|m| m.id == text_only.id)
+            .expect("text message kept");
+        assert!(plain.attachments.is_empty());
+
+        // The DB column for a text-only message is NULL, not "[]".
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT attachments FROM messages WHERE id = ?1",
+                params![&text_only.id],
+                |row| row.get(0),
+            )
+            .expect("row exists");
+        assert!(raw.is_none(), "empty attachments are stored as NULL");
+
+        let paths = delete_message(&conn, &with_images.id).expect("Delete should succeed");
+        assert_eq!(
+            paths,
+            vec![
+                "/data/attachments/a.png".to_string(),
+                "/data/attachments/b.jpg".to_string()
+            ],
+            "the deleted message's attachment paths come back for cleanup"
+        );
+        assert!(load_messages(&conn, &conversation.id, None)
+            .expect("Load should succeed")
+            .iter()
+            .all(|m| m.id != with_images.id));
+
+        // Deleting the conversation reports every remaining attachment.
+        let mut another = Message::with_order(
+            conversation.id.clone(),
+            MessageRole::User,
+            String::new(),
+            next + 2,
+        );
+        another.attachments = vec![image("c", "webp", "image/webp")];
+        save_message(&conn, &another).expect("Save should succeed");
+        let paths = delete_conversation(&conn, &conversation.id).expect("Delete should succeed");
+        assert_eq!(paths, vec!["/data/attachments/c.webp".to_string()]);
     }
 
     #[test]

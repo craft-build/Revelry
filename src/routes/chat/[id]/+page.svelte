@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { app } from '$lib/stores/app.svelte';
-	import type { MessageBranch } from '$lib/types';
+	import type { MessageAttachment, MessageBranch } from '$lib/types';
 	import { getMessages } from '$lib/data/api';
 	import ChatHeader from '$lib/components/chat/ChatHeader.svelte';
 	import MessageBubble from '$lib/components/chat/MessageBubble.svelte';
@@ -64,8 +64,8 @@
 		});
 	});
 
-	function handleSend(text: string) {
-		app.startChat(text);
+	function handleSend(text: string, attachments: MessageAttachment[]) {
+		app.startChat(text, attachments);
 	}
 
 	function handleCancel() {

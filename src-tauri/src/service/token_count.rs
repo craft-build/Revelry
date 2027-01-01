@@ -6,6 +6,12 @@ use tiktoken_rs::CoreBPE;
 /// Set to 8192 as a conservative default (matches Llama 3 base context).
 pub const DEFAULT_CONTEXT_WINDOW: i64 = 8192;
 
+/// Flat budget cost of one attached image. Anthropic charges roughly
+/// (width × height) / 750 and OpenAI's high-detail path 85 + 170 × tiles; both
+/// land around 1.1k–1.6k tokens for a ~1024px image, so a single conservative
+/// number keeps the context meter honest without decoding dimensions.
+pub const IMAGE_TOKEN_ESTIMATE: usize = 1_600;
+
 /// Service for counting tokens using the tiktoken-rs cl100k_base BPE tokenizer.
 ///
 /// Per D-03: Uses a single tokenizer (cl100k_base) for all providers.
@@ -37,6 +43,12 @@ impl TokenCountService {
         let count = count_with_guard(&guard, text);
         // Apply 10% safety margin (round up)
         count + count / 10
+    }
+
+    /// Tokens one stored message contributes to the prompt: the chat-format
+    /// overhead, its text, and a flat estimate per attached image.
+    pub fn count_message_tokens(&self, msg: &crate::domain::conversation::Message) -> usize {
+        4 + self.count_tokens(&msg.content) + msg.attachments.len() * IMAGE_TOKEN_ESTIMATE
     }
 
     /// Resolves the context window size for a provider using a 5-tier fallback:
@@ -175,6 +187,7 @@ mod tests {
             sort_order: 0,
             timestamp: Timestamp::now(),
             branch_id: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -195,6 +208,41 @@ mod tests {
         let service = TokenCountService::new();
         let count = service.count_tokens("");
         assert_eq!(count, 0, "Empty string should have 0 tokens");
+    }
+
+    #[test]
+    fn attached_images_add_a_flat_cost_per_image() {
+        let service = TokenCountService::new();
+        let mut message = make_test_message(MessageRole::User, "");
+        let bare = service.count_message_tokens(&message);
+        assert_eq!(bare, 4, "an empty message is just the format overhead");
+
+        message
+            .attachments
+            .push(crate::domain::conversation::Attachment {
+                id: "a".into(),
+                path: "/data/attachments/a.png".into(),
+                media_type: "image/png".into(),
+                filename: None,
+            });
+        message
+            .attachments
+            .push(crate::domain::conversation::Attachment {
+                id: "b".into(),
+                path: "/data/attachments/b.jpg".into(),
+                media_type: "image/jpeg".into(),
+                filename: None,
+            });
+        assert_eq!(
+            service.count_message_tokens(&message),
+            4 + 2 * IMAGE_TOKEN_ESTIMATE
+        );
+
+        message.content = "Describe these".into();
+        assert_eq!(
+            service.count_message_tokens(&message),
+            4 + service.count_tokens("Describe these") + 2 * IMAGE_TOKEN_ESTIMATE
+        );
     }
 
     #[test]

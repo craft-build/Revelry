@@ -88,7 +88,8 @@ pub enum DbCommand {
     },
     DeleteConversation {
         id: String,
-        reply: oneshot::Sender<anyhow::Result<()>>,
+        /// Attachment file paths the deleted messages referenced.
+        reply: oneshot::Sender<anyhow::Result<Vec<String>>>,
     },
     SearchConversations {
         query: String,
@@ -123,7 +124,8 @@ pub enum DbCommand {
     },
     DeleteMessage {
         id: String,
-        reply: oneshot::Sender<anyhow::Result<()>>,
+        /// Attachment file paths the deleted message referenced.
+        reply: oneshot::Sender<anyhow::Result<Vec<String>>>,
     },
     DeleteMessagesAfterSortOrder {
         conversation_id: String,

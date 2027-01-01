@@ -17,7 +17,7 @@ mod util;
 use crate::domain::provider::ProviderConfig;
 
 pub use chat::PostStreamHook;
-pub use message::PromptMessage;
+pub use message::{PromptImage, PromptMessage};
 pub use types::{
     BudgetInfo, GenerateCharacterChunk, GeneratedCharacterData, GenerationParams, MemoryInfo,
     MessagePersistence, StreamChunk, ThinkingInfo, ThinkingRequest,

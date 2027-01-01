@@ -60,6 +60,30 @@ struct ChatContext {
     memory: MemoryInput,
     /// Reasoning level for this turn, resolved against the active model.
     thinking: ThinkingRequest,
+    /// Whether the active model accepts image inputs. Attachments are refused
+    /// up front and stripped from history when it doesn't, so switching models
+    /// never bricks a conversation that contains images.
+    vision: bool,
+}
+
+/// Whether a stored message contributes anything to a prompt (see
+/// `service::prompt::has_prompt_content`).
+fn has_prompt_content(msg: &DomainMessage) -> bool {
+    !msg.content.is_empty() || (msg.role == MessageRole::User && !msg.attachments.is_empty())
+}
+
+/// Text-only view of a history for a model without vision: attachments are
+/// cleared and image-only user turns removed entirely.
+fn strip_attachments(messages: &[DomainMessage]) -> Vec<DomainMessage> {
+    messages
+        .iter()
+        .filter(|m| !m.content.is_empty())
+        .map(|m| {
+            let mut text_only = m.clone();
+            text_only.attachments.clear();
+            text_only
+        })
+        .collect()
 }
 
 /// Resolves generation parameters from provider defaults → preset → per-conversation override.
@@ -391,6 +415,10 @@ async fn load_chat_context(
         note: resolved.note,
     };
 
+    // 15. Vision: entry claim → models.dev → off. Local runtimes never report
+    // it, which is why the per-model toggle exists in Settings.
+    let vision = AiService::model_vision(&provider, &active_model_name).await;
+
     Ok(Some(ChatContext {
         character,
         persona,
@@ -406,6 +434,7 @@ async fn load_chat_context(
         semantic,
         memory,
         thinking,
+        vision,
     }))
 }
 
@@ -822,6 +851,16 @@ fn assemble_prompt(
     let context_window =
         token_svc.resolve_context_window_size(&ctx.provider, &ctx.active_model_name);
 
+    // A model without vision gets a text-only view of the history: images
+    // dropped, image-only turns removed. The stored messages are untouched.
+    let stripped;
+    let messages = if ctx.vision {
+        messages
+    } else {
+        stripped = strip_attachments(messages);
+        &stripped
+    };
+
     let assembled = match &ctx.character {
         Some(ch) => PromptEngine::assemble_with_budget(
             ch,
@@ -839,9 +878,18 @@ fn assemble_prompt(
             let preamble = "You are a helpful assistant.".to_string();
             let chat_history: Vec<crate::ai::PromptMessage> = messages
                 .iter()
-                .filter(|m| !m.content.is_empty())
+                .filter(|m| has_prompt_content(m))
                 .map(|msg| match msg.role {
-                    MessageRole::User => crate::ai::PromptMessage::user(&msg.content),
+                    MessageRole::User => crate::ai::PromptMessage::user_with_images(
+                        msg.content.clone(),
+                        msg.attachments
+                            .iter()
+                            .map(|a| crate::ai::PromptImage::File {
+                                path: std::path::PathBuf::from(&a.path),
+                                media_type: a.media_type.clone(),
+                            })
+                            .collect(),
+                    ),
                     MessageRole::Assistant => crate::ai::PromptMessage::assistant(&msg.content),
                     MessageRole::System => crate::ai::PromptMessage::system(&msg.content),
                 })
@@ -849,7 +897,7 @@ fn assemble_prompt(
             let preamble_tokens = token_svc.count_tokens(&preamble);
             let msg_tokens: usize = messages
                 .iter()
-                .map(|m| 4 + token_svc.count_tokens(&m.content))
+                .map(|m| token_svc.count_message_tokens(m))
                 .sum();
             let tokens_used = preamble_tokens + msg_tokens;
             crate::service::prompt::AssembledPrompt {
@@ -938,6 +986,7 @@ async fn save_assistant_placeholder(
         sort_order,
         timestamp: Timestamp::now(),
         branch_id: branch_id.map(|b| b.to_string()),
+        attachments: Vec::new(),
     };
     {
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
@@ -968,6 +1017,7 @@ pub async fn start_chat(
     ai_message_id: String,
     branch_id: Option<String>,
     steering: Option<String>,
+    attachments: Option<Vec<crate::domain::conversation::Attachment>>,
 ) -> Result<(), AppError> {
     // 1. Cancel any existing stream
     {
@@ -977,8 +1027,30 @@ pub async fn start_chat(
         }
     }
 
+    // Images need a model that accepts them. Check before anything is saved so
+    // a refused turn leaves no trace; `load_chat_context` is cheap relative to
+    // the stream and does not touch the conversation.
+    let attachments = attachments.unwrap_or_default();
+    if !attachments.is_empty() {
+        let Some(ctx) =
+            load_chat_context(&db, &runtime, &channel, &conversation_id, branch_id.clone()).await?
+        else {
+            return Ok(());
+        };
+        if !ctx.vision {
+            let _ = channel.send(StreamChunk::Error {
+                error: format!(
+                    "{} doesn't accept images. Switch to a model with Vision enabled or remove the image.",
+                    ctx.active_model_name
+                ),
+                error_type: "vision_unsupported".to_string(),
+            });
+            return Ok(());
+        }
+    }
+
     // 2. Save the user message and optional steering system message
-    let has_content = !content.trim().is_empty();
+    let has_content = !content.trim().is_empty() || !attachments.is_empty();
     let raw_steer = steering.filter(|s| !s.trim().is_empty());
 
     if has_content {
@@ -991,6 +1063,7 @@ pub async fn start_chat(
             sort_order,
             timestamp: Timestamp::now(),
             branch_id: branch_id.clone(),
+            attachments,
         };
         {
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
@@ -1030,6 +1103,7 @@ pub async fn start_chat(
                 sort_order: sort_order + 1,
                 timestamp: Timestamp::now(),
                 branch_id: branch_id.clone(),
+                attachments: Vec::new(),
             };
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
             db.send(DbCommand::SaveMessage {
@@ -1058,6 +1132,7 @@ pub async fn start_chat(
             sort_order,
             timestamp: Timestamp::now(),
             branch_id: branch_id.clone(),
+            attachments: Vec::new(),
         };
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         db.send(DbCommand::SaveMessage {

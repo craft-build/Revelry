@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Input } from '$lib/components/ui';
-	import { Brain, X } from '@lucide/svelte';
+	import { Brain, Eye, X } from '@lucide/svelte';
 	import { cn } from '$lib/utils';
 	import type { ModelThinking, ThinkingLevel } from '$lib/types';
 	import { THINKING_EFFORTS, thinkingLabel } from '$lib/utils/thinking';
@@ -11,6 +11,8 @@
 		enabled?: boolean;
 		/** Reported or user-set reasoning capability for this model. */
 		thinking?: ModelThinking | null;
+		/** Whether the model accepts image inputs; `null` when unknown. */
+		vision?: boolean | null;
 		removable?: boolean;
 		class?: string;
 		disabled?: boolean;
@@ -19,6 +21,7 @@
 		onupdatecontextwindow?: (value: number | null) => void;
 		onupdateenabled?: (value: boolean) => void;
 		onupdatethinking?: (value: ModelThinking | null) => void;
+		onupdatevision?: (value: boolean) => void;
 	}
 
 	let {
@@ -26,6 +29,7 @@
 		contextWindowSize = null,
 		enabled = true,
 		thinking = null,
+		vision = null,
 		removable = true,
 		class: className,
 		disabled = false,
@@ -33,7 +37,8 @@
 		onupdatename,
 		onupdatecontextwindow,
 		onupdateenabled,
-		onupdatethinking
+		onupdatethinking,
+		onupdatevision
 	}: Props = $props();
 
 	// Efforts offered when the listing doesn't report any; every provider accepts these.
@@ -58,6 +63,10 @@
 
 	function handleEnabledChange() {
 		onupdateenabled?.(!enabled);
+	}
+
+	function handleVisionChange(e: Event) {
+		onupdatevision?.((e.target as HTMLInputElement).checked);
 	}
 
 	/** "none" clears the capability — as an explicit "no reasoning" claim when one
@@ -142,6 +151,22 @@
 				<option value={level}>{thinkingLabel(level)}</option>
 			{/each}
 		</select>
+	</label>
+
+	<label
+		class="flex items-center gap-1 text-xs text-(--color-muted)"
+		title="Accepts image inputs"
+	>
+		<Eye class="size-3.5 shrink-0" />
+		<input
+			type="checkbox"
+			checked={vision === true}
+			onchange={handleVisionChange}
+			disabled={disabled}
+			aria-label="Vision"
+			class="size-3.5 rounded border-(--color-border) bg-(--color-surface-input) accent-(--color-accent)"
+		/>
+		Vision
 	</label>
 
 	<label class="flex items-center gap-1.5 text-xs text-(--color-muted)">

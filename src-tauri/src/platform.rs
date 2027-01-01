@@ -93,6 +93,20 @@ impl UserFile {
         .then(|| extension.to_ascii_lowercase())
     }
 
+    /// The file's name as shown to the user, when the location carries one.
+    pub fn display_name(&self) -> Option<String> {
+        let name = match self {
+            Self::Path(path) => path.file_name()?.to_str()?,
+            Self::ContentUri(uri) => &percent_decode(
+                uri.split(['?', '#'])
+                    .next()
+                    .and_then(|without_query| without_query.rsplit('/').next())
+                    .unwrap_or_default(),
+            ),
+        };
+        (!name.is_empty()).then(|| name.to_string())
+    }
+
     pub fn read(&self, handle: &tauri::AppHandle) -> Result<Vec<u8>> {
         match self {
             Self::Path(path) => Ok(std::fs::read(path)?),

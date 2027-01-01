@@ -1,8 +1,9 @@
+use super::message::PromptImage;
 use super::{GenerationParams, PromptMessage};
 use crate::domain::provider::ProviderType;
 use crate::domain::thinking::{ModelThinking, ThinkingLevel};
 use animist::catalog::Catalog;
-use animist::history::{ContentBlock, Message, MessageKind, Role};
+use animist::history::{ContentBlock, ImageSource, Message, MessageKind, Role};
 use animist::provider::{
     anthropic::{Anthropic, AnthropicConfig},
     llama_cpp::{LlamaCpp, LlamaCppConfig},
@@ -185,19 +186,37 @@ pub(crate) fn model_info(capability: Option<&ModelThinking>) -> ModelInfo {
 
 /// Preserve every message's role and position; the separate system preamble is
 /// passed through unchanged. Protocol-specific fallback is explicit below.
+/// User messages carry their images after the text; the text block is only
+/// emitted when non-empty because Anthropic rejects empty text blocks.
 pub(crate) fn prepare_messages(history: Vec<PromptMessage>) -> Vec<Message> {
     history
         .into_iter()
         .map(|message| {
-            let (role, content) = match message {
-                PromptMessage::System { content } => (Role::System, content),
-                PromptMessage::User { content } => (Role::User, content),
-                PromptMessage::Assistant { content } => (Role::Assistant, content),
+            let (role, content, images) = match message {
+                PromptMessage::System { content } => (Role::System, content, Vec::new()),
+                PromptMessage::User { content, images } => (Role::User, content, images),
+                PromptMessage::Assistant { content } => (Role::Assistant, content, Vec::new()),
             };
+            let mut blocks = Vec::with_capacity(1 + images.len());
+            if !content.is_empty() || images.is_empty() {
+                blocks.push(ContentBlock::Text { text: content });
+            }
+            for image in images {
+                match image {
+                    PromptImage::Bytes { media_type, data } => {
+                        blocks.push(ContentBlock::Image {
+                            source: ImageSource::from_bytes(media_type, &data),
+                        });
+                    }
+                    // Unresolved files must never reach the wire; the chat path
+                    // resolves them before `prepare_messages` runs.
+                    PromptImage::File { .. } => {}
+                }
+            }
             Message::builder()
                 .role(role)
                 .kind(MessageKind::Turn)
-                .content(vec![ContentBlock::Text { text: content }])
+                .content(blocks)
                 .build()
         })
         .collect()
@@ -350,6 +369,61 @@ mod tests {
             );
         }
         assert!(prepare_messages(vec![]).is_empty());
+    }
+
+    #[test]
+    fn user_images_follow_text_and_empty_text_is_omitted() {
+        use animist::history::ImageSource;
+        let image = |media_type: &str, byte: u8| PromptImage::Bytes {
+            media_type: media_type.into(),
+            data: vec![byte],
+        };
+        let messages = prepare_messages(vec![
+            PromptMessage::user_with_images(
+                "What is this?",
+                vec![image("image/png", 1), image("image/jpeg", 2)],
+            ),
+            PromptMessage::user_with_images(String::new(), vec![image("image/gif", 3)]),
+            // A text-only message with no images still gets its text block.
+            PromptMessage::user("plain"),
+            // Unresolved files never reach the wire.
+            PromptMessage::user_with_images(
+                "unresolved",
+                vec![PromptImage::File {
+                    path: "/data/attachments/missing.png".into(),
+                    media_type: "image/png".into(),
+                }],
+            ),
+            PromptMessage::assistant("reply"),
+        ]);
+
+        let shape = |m: &Message| -> Vec<String> {
+            m.content
+                .iter()
+                .map(|b| match b {
+                    ContentBlock::Text { .. } => "text".into(),
+                    ContentBlock::Image { source } => match source {
+                        ImageSource::Base64 { media_type, data } => {
+                            format!("image:{media_type}:{data}")
+                        }
+                        ImageSource::Url { .. } => "image:url".into(),
+                    },
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            shape(&messages[0]),
+            vec!["text", "image:image/png:AQ==", "image:image/jpeg:Ag=="]
+        );
+        // Image-only user turn: no empty text block, which Anthropic rejects.
+        assert_eq!(shape(&messages[1]), vec!["image:image/gif:Aw=="]);
+        assert_eq!(shape(&messages[2]), vec!["text"]);
+        // The file variant was dropped and its text kept.
+        assert_eq!(shape(&messages[3]), vec!["text"]);
+        assert_eq!(messages[4].role, Role::Assistant);
+        assert_eq!(shape(&messages[4]), vec!["text"]);
+        assert!(messages[..4].iter().all(|m| m.role == Role::User));
     }
 
     #[test]

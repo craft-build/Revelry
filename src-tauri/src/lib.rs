@@ -71,6 +71,8 @@ pub fn run() {
             commands::lorebooks::import_lorebook,
             commands::avatars::upload_avatar,
             commands::avatars::delete_avatar,
+            commands::attachments::upload_attachment,
+            commands::attachments::delete_attachment,
             commands::keywords::test_lorebook_keywords,
             commands::providers::get_providers,
             commands::providers::save_provider,

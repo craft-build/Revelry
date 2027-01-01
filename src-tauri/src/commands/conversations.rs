@@ -54,10 +54,12 @@ pub async fn delete_conversation(db: State<'_, DbWorker>, id: String) -> Result<
         reply: reply_tx,
     })
     .map_err(|e| e.to_string())?;
-    reply_rx
+    let attachment_paths = reply_rx
         .await
         .map_err(|e| format!("DB worker dropped: {}", e))?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    super::attachments::remove_attachments(attachment_paths);
+    Ok(())
 }
 
 #[tauri::command]
@@ -152,10 +154,12 @@ pub async fn delete_message(db: State<'_, DbWorker>, id: String) -> Result<(), S
         reply: reply_tx,
     })
     .map_err(|e| e.to_string())?;
-    reply_rx
+    let attachment_paths = reply_rx
         .await
         .map_err(|e| format!("DB worker dropped: {}", e))?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    super::attachments::remove_attachments(attachment_paths);
+    Ok(())
 }
 
 #[tauri::command]
